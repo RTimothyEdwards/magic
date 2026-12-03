@@ -1647,7 +1647,7 @@ simnodeVisit(
     {
 	fprintf(esSimF, "C ");
 	EFHNOut(hierName, esSimF);
-	fprintf(esSimF, "%s ", esSpiceCapNode);
+	fprintf(esSimF, " %s ", esSpiceCapNode);
 	fprintf(esSimF, "%.1f\n", cap);
     }
     if (res > EFResistThreshold)

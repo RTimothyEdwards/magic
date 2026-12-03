@@ -2134,7 +2134,7 @@ spcWriteValue(
 		if (*(plist->parm_name) == '\0')
 		{
 		    fprintf(esSpiceF, " ");
-		    esSIvalue(esSpiceF, (double)dev->dev_res);
+		    esSIvalue(esSpiceF, (double)dev->dev_cap);
 		}
 		break;
 	}
