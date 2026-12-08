@@ -76,6 +76,81 @@ bool cmdDumpParseArgs(char *cmdName, MagWindow *w, TxCommand *cmd, CellUse *dumm
 /*
  * ----------------------------------------------------------------------------
  *
+ * cmdCalmaGlobList --
+ *
+ *	Handle the arguments of a "gds" command option that keeps a list of
+ *	glob patterns for cell names ("flatglob" or "stripglob").  With no
+ *	argument, return (Tcl) or print the list.  With "none", clear the
+ *	list.  Otherwise, add the argument to the list.
+ *
+ * Results:
+ *	FALSE if the number of arguments is wrong, TRUE otherwise.
+ *
+ * Side effects:
+ *	May replace the list pointed to by "listp" with a new list.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+bool
+cmdCalmaGlobList(
+    char ***listp,		/* Pointer to NULL-terminated pattern list */
+    TxCommand *cmd,
+    const char *what)		/* What is done with matching cells */
+{
+    char **patterns = *listp;
+    char **newpatterns;
+    int i, n;
+
+    if (cmd->tx_argc == 2)
+    {
+	if (patterns != NULL)
+	{
+#ifdef MAGIC_WRAPPER
+	    Tcl_Obj *lobj = Tcl_NewListObj(0, NULL);
+	    for (i = 0; patterns[i] != NULL; i++)
+		Tcl_ListObjAppendElement(magicinterp, lobj,
+			Tcl_NewStringObj(patterns[i], -1));
+	    Tcl_SetObjResult(magicinterp, lobj);
+#else
+	    TxPrintf("Glob patterns for cells to %s:\n", what);
+	    for (i = 0; patterns[i] != NULL; i++)
+		TxPrintf("   \"%s\"\n", patterns[i]);
+#endif
+	}
+	return TRUE;
+    }
+    else if (cmd->tx_argc != 3)
+	return FALSE;
+
+    if (!strcasecmp(cmd->tx_argv[2], "none"))
+    {
+	if (patterns == NULL) return TRUE;
+	for (i = 0; patterns[i] != NULL; i++)
+	    freeMagic(patterns[i]);
+	freeMagic(patterns);
+	*listp = (char **)NULL;
+	return TRUE;
+    }
+
+    /* Add the pattern to the end of the list */
+
+    n = 0;
+    if (patterns != NULL)
+	while (patterns[n] != NULL) n++;
+    newpatterns = (char **)mallocMagic((n + 2) * sizeof(char *));
+    for (i = 0; i < n; i++)
+	newpatterns[i] = patterns[i];
+    newpatterns[n] = StrDup((char **)NULL, cmd->tx_argv[2]);
+    newpatterns[n + 1] = (char *)NULL;
+    if (patterns != NULL) freeMagic(patterns);
+    *listp = newpatterns;
+    return TRUE;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
  * CmdCalma --
  *
  * Implement the "gds" or "calma" command.
@@ -124,6 +199,7 @@ bool cmdDumpParseArgs(char *cmdName, MagWindow *w, TxCommand *cmd, CellUse *dumm
 #define CALMA_PATHS	26
 #define CALMA_UNDEFINED	27
 #define CALMA_UNIQUE	28
+#define CALMA_STRIPGLOB	29
 
 #define CALMA_WARN_HELP CIF_WARN_END	/* undefined by CIF module */
 
@@ -185,6 +261,7 @@ CmdCalma(
 	"undefined [allow|disallow]\n"
 	"		[dis]allow writing of GDS with calls to undefined cells",
 	"unique [yes|no]	rename any cells with names duplicated in the GDS",
+	"stripglob [<name>|none]	remove cell definitions by name with glob patterning",
 	NULL
     };
 
@@ -482,99 +559,13 @@ CmdCalma(
 	    return;
 
 	case CALMA_FLATGLOB:
-
-	    if (cmd->tx_argc == 2)
-	    {
-		if (CalmaFlattenUsesByName != NULL)
-		{
-		    int i = 0;
-		    char *pattern;
-#ifdef MAGIC_WRAPPER
-		    Tcl_Obj *lobj = Tcl_NewListObj(0, NULL);
-		    while (TRUE)
-		    {
-			pattern = CalmaFlattenUsesByName[i];
-			if (pattern == NULL) break;
-			i++;
-			Tcl_ListObjAppendElement(magicinterp, lobj,
-				Tcl_NewStringObj(pattern, -1));
-		    }
-		    Tcl_SetObjResult(magicinterp, lobj);
-#else
-		    TxPrintf("Glob patterns for cells to flatten:\n");
-		    while (TRUE)
-		    {
-			pattern = CalmaFlattenUsesByName[i];
-			if (pattern == NULL) break;
-			i++;
-			TxPrintf("   \"%s\"\n", pattern);
-		    }
-#endif
-		}
-		return;
-	    }
-	    else if (cmd->tx_argc != 3)
+	    if (!cmdCalmaGlobList(&CalmaFlattenUsesByName, cmd, "flatten"))
 		goto wrongNumArgs;
+	    return;
 
-	    if (!strcasecmp(cmd->tx_argv[2], "none"))
-	    {
-		int i = 0;
-		if (CalmaFlattenUsesByName == (char **)NULL) return;
-		while (TRUE)
-		{
-		    char *pattern = CalmaFlattenUsesByName[i];
-		    if (pattern == NULL) break;
-		    freeMagic(pattern);
-		    i++;
-		}
-		freeMagic(CalmaFlattenUsesByName);
-		CalmaFlattenUsesByName = (char **)NULL;
-	    }
-	    else
-	    {
-		char **newpatterns;
-		char *pattern;
-		int i = 0;
-
-		if (CalmaFlattenUsesByName == (char **)NULL)
-		    i = 1;
-		else
-		{
-		    while (TRUE)
-		    {
-			pattern = CalmaFlattenUsesByName[i++];
-			if (pattern == NULL) break;
-		    }
-		}
-		newpatterns = (char **)mallocMagic((i + 1) * sizeof(char *));
-		i = 0;
-		if (CalmaFlattenUsesByName != (char **)NULL)
-		{
-		    while (TRUE)
-		    {
-		    	pattern = CalmaFlattenUsesByName[i];
-		    	if (pattern == NULL) break;
-		    	newpatterns[i] = StrDup((char **)NULL, pattern);
-		    	i++;
-		    }
-		}
-		newpatterns[i++] = StrDup((char **)NULL, cmd->tx_argv[2]);
-		newpatterns[i] = (char *)NULL;
-
-		i = 0;
-		if (CalmaFlattenUsesByName != (char **)NULL)
-		{
-		    while (TRUE)
-		    {
-			pattern = CalmaFlattenUsesByName[i];
-			if (pattern == NULL) break;
-			freeMagic(pattern);
-			i++;
-		    }
-		    freeMagic(CalmaFlattenUsesByName);
-		}
-		CalmaFlattenUsesByName = newpatterns;
-	    }
+	case CALMA_STRIPGLOB:
+	    if (!cmdCalmaGlobList(&CalmaStripUsesByName, cmd, "strip"))
+		goto wrongNumArgs;
 	    return;
 
 	case CALMA_ORDERING:

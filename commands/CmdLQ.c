@@ -2757,6 +2757,9 @@ CmdDoProperty(
 			    proprec = (PropertyRecord *)mallocMagic(sizeof(PropertyRecord));
 			    plane = DBNewPlane((ClientData)TT_SPACE);
 			    proprec->prop_value.prop_plane = plane;
+			} else if (proptype == PROPERTY_TYPE_DOUBLE) {
+		        proprec = (PropertyRecord *)mallocMagic(
+		            dlongPropertyRecordSize(proplen));
 			} else {
 		        proprec = (PropertyRecord *)mallocMagic(
 		            intPropertyRecordSize(proplen));
@@ -2800,7 +2803,7 @@ CmdDoProperty(
 				    TxError("Unable to parse integer "
 						"value from \"%s\"\n",
 						value);
-				    propvalue = 0;
+				    dvalue = 0;
 				}
 			        proprec->prop_value.prop_double[proplen] = dvalue;
 			    }

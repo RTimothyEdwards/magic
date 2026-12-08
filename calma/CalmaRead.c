@@ -81,6 +81,11 @@ char **CalmaFlattenUsesByName = NULL;	/* NULL-terminated list of strings
 					 * to determine what cells to flatten
 					 * by cellname.
 					 */
+char **CalmaStripUsesByName = NULL;	/* NULL-terminated list of strings
+					 * to do glob-style pattern matching
+					 * to determine what cells to remove
+					 * from the input by cellname.
+					 */
 bool CalmaReadOnly = FALSE;		/* Set files to read-only and
 					 * retain file position information
 					 * so cells can be written verbatim.
@@ -1063,6 +1068,37 @@ calmaRecordName(
     }
 
     return (calmaRecordNames[rtype]);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * CalmaStripMatch --
+ *
+ *	Check a GDS structure name against the list of glob patterns set
+ *	by "gds stripglob".
+ *
+ * Results:
+ *	TRUE if the name matches any pattern, meaning that the structure
+ *	definition is to be removed from the input;  FALSE otherwise.
+ *
+ * Side effects:
+ *	None.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+bool
+CalmaStripMatch(
+    const char *name)
+{
+    int i;
+
+    if (CalmaStripUsesByName == (char **)NULL) return FALSE;
+    for (i = 0; CalmaStripUsesByName[i] != NULL; i++)
+	if (Match(CalmaStripUsesByName[i], name))
+	    return TRUE;
+    return FALSE;
 }
 
 /*

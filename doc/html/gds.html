@@ -209,6 +209,23 @@ Read GDSII input or generate GDSII output.
 		 of the <B>savepaths</B> option.  The first path property is
 		 named "<TT>path</TT>", followed by "<TT>path_0</TT>" and
 		 increasing the suffix index for each individual path read.
+	    <DT> <B>stripglob</B> [<B>none</B>|<I>string</I>]
+	    <DD> Remove cells by name pattern from GDS input.  A structure
+		 whose name matches a pattern is skipped when reading GDS
+		 with <B>gds read</B>, and is left out of the output when a
+		 GDS file is copied whole into the output by <B>gds write</B>
+		 (a cell with property <B>GDS_FILE</B> and with
+		 <B>GDS_START</B> set to <B>0</B>, as for a black-box cell;
+		 see the <B>property</B> command).  Instances of a stripped cell are not
+		 removed;  on input they refer to an empty cell.  The top
+		 level cell of a GDS file copied into the output is never
+		 stripped.  This can be used to remove metadata cells such
+		 as the <B>$$$CONTEXT_INFO$$$</B> cell written by KLayout,
+		 using, for example, <B>gds stripglob {*CONTEXT_INFO*}</B>.
+		 The arguments are handled as for <B>flatglob</B>:  each call
+		 with <I>string</I> adds a pattern, <B>none</B> removes all
+		 patterns, and no argument returns the list of patterns.
+		 The default is no patterns (introduced in version 8.3.711).
 	    <DT> <B>unique</B> [<B>yes</B>|<B>no</B>]
 	    <DD> When reading a GDS file, this option forces magic to rename
 		 cell definitions in the database when a cell of the same name

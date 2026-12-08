@@ -432,6 +432,24 @@ calmaDumpStructure(
     /* Read the structure name */
     if (!calmaSkipExact(CALMA_BGNSTR)) goto syntaxerror;
     if (!calmaReadStringRecord(CALMA_STRNAME, &strname)) goto syntaxerror;
+
+    /* Remove the structure if its name matches a "gds stripglob"	*/
+    /* pattern (but never the top level cell).  Uses of the cell in	*/
+    /* other structures are left as they are.				*/
+
+    if (CalmaStripMatch(strname))
+    {
+	if (!strcmp(strname, def->cd_name))
+	    TxError("Warning:  Top level cell %s matches a stripglob pattern"
+			" but will not be stripped.\n", strname);
+	else
+	{
+	    TxPrintf("Stripping \"%s\".\n", strname);
+	    freeMagic(strname);
+	    return calmaSkipTo(CALMA_ENDSTR);
+	}
+    }
+
     TxPrintf("Reading \"%s\".\n", strname);
 
     /* Output structure begin */

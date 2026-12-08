@@ -43,6 +43,8 @@ extern bool CalmaFlattenUses;
 extern int  CalmaFlattenLimit;
 extern float CalmaMagScale;
 extern char **CalmaFlattenUsesByName;
+extern char **CalmaStripUsesByName;
+extern bool CalmaStripMatch(const char *name);
 extern bool CalmaReadOnly;
 #ifdef HAVE_ZLIB
 extern int  CalmaCompression;

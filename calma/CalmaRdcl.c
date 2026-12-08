@@ -411,6 +411,17 @@ calmaParseStructure(
 	strname = StrDup((char **)NULL, calmaMagName);
 	calmaMagName = NULL;
     }
+
+    /* Remove the structure if its name matches a "gds stripglob"	*/
+    /* pattern.  Uses of the cell are kept, and refer to an empty cell. */
+
+    if (!isMagnified && CalmaStripMatch(strname))
+    {
+	TxPrintf("Stripping \"%s\".\n", strname);
+	freeMagic(strname);
+	return calmaSkipTo(CALMA_ENDSTR);
+    }
+
     TxPrintf("Reading \"%s\".\n", strname);
 
     /* Used for read-only and annotated LEF views */
@@ -1124,6 +1135,9 @@ calmaElementSref(
 	    }
 	}
     }
+
+    /* A stripped cell has no definition to read ahead */
+    if (dolookahead && CalmaStripMatch(sname)) dolookahead = FALSE;
 
     if (!def && dolookahead)
     {
