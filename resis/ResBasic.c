@@ -378,10 +378,19 @@ ResEachTile(tile, devNodeTable)
 	while (resdevList != NULL)
 	{
 	    resdevRec = resdevList;
-	    /* Set the position from the device, not the current tile */
+	    /* Set the position at the center of the part of the current
+	     * tile that is under the device.  The breakpoint must be
+	     * inside the current tile, which may cover only part of the
+	     * device.  If the two do not overlap, the overlap rectangle
+	     * is inverted, and its center is clamped to the current tile.
+	     */
 	    devtile = resdevRec->rdt_tile;
-	    xj = (RIGHT(devtile) + LEFT(devtile)) / 2;
-	    yj = (TOP(devtile) + BOTTOM(devtile)) / 2;
+	    xj = (MAX(LEFT(tile), LEFT(devtile)) +
+			MIN(RIGHT(tile), RIGHT(devtile))) / 2;
+	    yj = (MAX(BOTTOM(tile), BOTTOM(devtile)) +
+			MIN(TOP(tile), TOP(devtile))) / 2;
+	    xj = MAX(LEFT(tile), MIN(RIGHT(tile), xj));
+	    yj = MAX(BOTTOM(tile), MIN(TOP(tile), yj));
 	    if (resdevRec->rdt_term == -1)	/* Substrate */
 	    {
 		ResNewSubDevice(tile, resdevRec->rdt_tile, xj, yj,

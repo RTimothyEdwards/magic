@@ -25,6 +25,22 @@ static char rcsid[] __attribute__ ((unused)) = "$Header: /usr/cvsroot/magic-8.0/
 #include "textio/txcommands.h"
 #include "resis/resis.h"
 
+/*
+ * resIsTermType(devptr, term, t) --
+ *
+ * Test whether tile type "t" belongs to terminal "term" of device "devptr".
+ * Space never does, even if the terminal types include space, as for a
+ * bipolar collector that is the substrate.  Such a terminal is found
+ * through the substrate type filling the substrate plane under the cell
+ * (see extResPrepSubstrate()), so the terminal's area stays bounded.
+ * Without this, the search would walk all space in the plane and reach
+ * the tiles bounding the plane, whose types are out of range.
+ */
+
+#define resIsTermType(devptr, term, t) \
+	(((t) != TT_SPACE) && ((t) < DBNumTypes) && \
+	TTMaskHasType(&((devptr)->exts_deviceSDTypes[term]), (t)))
+
 
 /*
  * ---------------------------------------------------------------------------
@@ -204,8 +220,7 @@ ResAddTerminalPlumbing(
        	tp1 = (Tile *) STACKPOP(resSDStack);
 	if (IsSplit(tp1))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetRightType(tp1)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp1)))
 		t1 = SplitRightType(tp1);
 	    else
 		t1 = SplitLeftType(tp1);
@@ -216,8 +231,7 @@ ResAddTerminalPlumbing(
 	/* Top */
 	for (tp2 = RT(tp1); RIGHT(tp2) > LEFT(tp1); tp2 = BL(tp2))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
 		if ((re->ri_status & RES_TILE_SD) == 0)
@@ -231,8 +245,7 @@ ResAddTerminalPlumbing(
 	/* Bottom */
 	for (tp2 = LB(tp1); LEFT(tp2) < RIGHT(tp1); tp2 = TR(tp2))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetTopType(tp2)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
 		if ((re->ri_status & RES_TILE_SD) == 0)
@@ -246,8 +259,7 @@ ResAddTerminalPlumbing(
 	/* Right */
 	for (tp2 = TR(tp1); TOP(tp2) > BOTTOM(tp1); tp2 = LB(tp2))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetLeftType(tp2)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
 		if ((re->ri_status & RES_TILE_SD) == 0)
@@ -261,8 +273,7 @@ ResAddTerminalPlumbing(
 	/* Left */
 	for (tp2 = BL(tp1); BOTTOM(tp2) < TOP(tp1); tp2 = RT(tp2))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetRightType(tp2)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
 		if ((re->ri_status & RES_TILE_SD) == 0)
@@ -314,8 +325,7 @@ ResUnmarkTerminal(
         tp1 = (Tile *) STACKPOP(resSDStack);
 	if (IsSplit(tp1))
 	{
-	    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetRightType(tp1)))
+	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp1)))
 		t1 = SplitRightType(tp1);
 	    else
 		t1 = SplitLeftType(tp1);
@@ -329,8 +339,7 @@ ResUnmarkTerminal(
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
 	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
 	    {
-	        if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+	        if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
 		{
 		    re2->ri_status &= ~RES_TILE_SD;
             	    STACKPUSH(PTR2CD(tp2), resSDStack);
@@ -344,8 +353,7 @@ ResUnmarkTerminal(
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
 	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
 	    {
-	        if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetTopType(tp2)))
+	        if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
 		{
 		    re2->ri_status &= ~RES_TILE_SD;
             	    STACKPUSH(PTR2CD(tp2), resSDStack);
@@ -359,8 +367,7 @@ ResUnmarkTerminal(
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
 	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
 	    {
-	        if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetLeftType(tp2)))
+	        if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
 		{
 		    re2->ri_status &= ~RES_TILE_SD;
             	    STACKPUSH(PTR2CD(tp2), resSDStack);
@@ -374,8 +381,7 @@ ResUnmarkTerminal(
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
 	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
 	    {
-	        if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetRightType(tp2)))
+	        if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
 		{
 		    re2->ri_status &= ~RES_TILE_SD;
             	    STACKPUSH(PTR2CD(tp2), resSDStack);
@@ -562,8 +568,7 @@ ResAddDevPlumbing(
 		{
 		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
 		    {
-			if (TTMaskHasType(&(devptr->exts_deviceSDTypes[srcidx]),
-					TiGetBottomType(tp2)))
+			if (resIsTermType(devptr, srcidx, TiGetBottomType(tp2)))
 			{
 			    sourceTile = tp2;
 			    sourceTerm = srcidx;
@@ -574,8 +579,7 @@ ResAddDevPlumbing(
 		}
 		if (sourceTerm >= 0)
 		{
-		    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+		    if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
@@ -620,8 +624,7 @@ ResAddDevPlumbing(
 		{
 		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
 		    {
-			if (TTMaskHasType(&(devptr->exts_deviceSDTypes[srcidx]),
-					TiGetBottomType(tp2)))
+			if (resIsTermType(devptr, srcidx, TiGetTopType(tp2)))
 			{
 			    sourceTile = tp2;
 			    sourceTerm = srcidx;
@@ -632,8 +635,7 @@ ResAddDevPlumbing(
 		}
 		if (sourceTerm >= 0)
 		{
-		    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+		    if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
@@ -678,8 +680,7 @@ ResAddDevPlumbing(
 		{
 		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
 		    {
-			if (TTMaskHasType(&(devptr->exts_deviceSDTypes[srcidx]),
-					TiGetBottomType(tp2)))
+			if (resIsTermType(devptr, srcidx, TiGetLeftType(tp2)))
 			{
 			    sourceTile = tp2;
 			    sourceTerm = srcidx;
@@ -690,8 +691,7 @@ ResAddDevPlumbing(
 		}
 		if (sourceTerm >= 0)
 		{
-		    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+		    if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
@@ -736,8 +736,7 @@ ResAddDevPlumbing(
 		{
 		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
 		    {
-			if (TTMaskHasType(&(devptr->exts_deviceSDTypes[srcidx]),
-					TiGetBottomType(tp2)))
+			if (resIsTermType(devptr, srcidx, TiGetRightType(tp2)))
 			{
 			    sourceTile = tp2;
 			    sourceTerm = srcidx;
@@ -748,8 +747,7 @@ ResAddDevPlumbing(
 		}
 		if (sourceTerm >= 0)
 		{
-		    if (TTMaskHasType(&(devptr->exts_deviceSDTypes[sourceTerm]),
-				TiGetBottomType(tp2)))
+		    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
@@ -776,12 +774,16 @@ ResAddDevPlumbing(
 	{
 	    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
 	    {
-		if (TTMaskIntersect(&DBPlaneTypes[pNum],
-			&(devptr->exts_deviceSDTypes[srcidx])))
+		TileTypeBitMask termMask;
+
+		/* Space is never a terminal (see resIsTermType()) */
+		termMask = devptr->exts_deviceSDTypes[srcidx];
+		TTMaskClearType(&termMask, TT_SPACE);
+		if (TTMaskIntersect(&DBPlaneTypes[pNum], &termMask))
 		    DBSrPaintArea((Tile *)NULL,
 				ResUse->cu_def->cd_planes[pNum],
-				&r, &(devptr->exts_deviceSDTypes[srcidx]),
-				resMultiPlaneTerm, (ClientData)rinfo2);
+				&r, &termMask, resMultiPlaneTerm,
+				(ClientData)rinfo2);
 	    }
 	}
     }
@@ -802,7 +804,7 @@ ResAddDevPlumbing(
     }
 
     if (sourceTile)
-	ResUnmarkTerminal(sourceTile, devptr, srcidx);
+	ResUnmarkTerminal(sourceTile, devptr, sourceTerm);
 }
 
 /*
@@ -861,6 +863,53 @@ ResFreeDevTiles(TileList)
     }
 }
 
+/* Client data for resRecordDevTerm() */
+
+typedef struct
+{
+    HashTable	*rdta_table;	/* Table of terminal tiles (devNodeTable) */
+    Tile	*rdta_devTile;	/* Device tile */
+    int		 rdta_term;	/* Terminal number, or -1 for substrate */
+} resDevTermArg;
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * resRecordDevTerm --
+ *
+ * Callback from DBSrPaintArea() in ResPreProcessDevices() for each tile
+ * of a device terminal (or substrate) on a plane other than the plane of
+ * the device.  Add a record to the hash table entry for the tile, so that
+ * the device terminal is found when the tile is reached in the net.
+ *
+ * Results:
+ *	Always 0 to keep the search going.
+ *
+ * Side effects:
+ *	Allocates a resDevTerm record and adds it to the hash table.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+int
+resRecordDevTerm(
+    Tile *tile,
+    TileType dinfo,		/* (unused) */
+    ClientData clientdata)
+{
+    resDevTermArg *dtarg = (resDevTermArg *)clientdata;
+    resDevTerm *resdevRec;
+    HashEntry *he;
+
+    he = HashFind(dtarg->rdta_table, (char *)tile);
+    resdevRec = (resDevTerm *)mallocMagic(sizeof(resDevTerm));
+    resdevRec->rdt_term = dtarg->rdta_term;
+    resdevRec->rdt_tile = dtarg->rdta_devTile;
+    resdevRec->rdt_next = (resDevTerm *)HashGetValue(he);
+    HashSetValue(he, (char *)resdevRec);
+    return 0;
+}
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -873,8 +922,9 @@ ResFreeDevTiles(TileList)
  * device structures are also fixed.
  *
  * Each device is checked for terminals and substrate on a plane other than
- * the plane of the device type.  If so, find the tile on that plane
- * directly under the device.
+ * the plane of the device type.  If so, record all tiles of those types on
+ * that plane under the device, so that the device is found when any of
+ * them is reached while walking the net.
  *
  * Results: none
  *
@@ -954,14 +1004,13 @@ ResPreProcessDevices(TileList, DeviceList, Def, devNodeTable)
 	    resDevice	*rd = tstruct->deviceList;
 	    ExtDevice	*devptr;
 	    int 	i;
-	    Tile	*tp;
-	    TileType	ttype;
 	    PlaneMask	pmask;
 	    TileTypeBitMask termMask, subMask;
-	    resDevTerm	*resdevRec, *resdevList;
-	    HashEntry	*he;
+	    resDevTermArg dtarg;
 
 	    tstruct->ri_status |= RES_TILE_MARK;
+	    dtarg.rdta_table = devNodeTable;
+	    dtarg.rdta_devTile = tile;
 	    rd->rd_perim += TileList->perim;
 	    rd->rd_length += TileList->overlap;
 	    rd->rd_area += (TileList->area.r_xtop - TileList->area.r_xbot)
@@ -977,28 +1026,13 @@ ResPreProcessDevices(TileList, DeviceList, Def, devNodeTable)
 	    pmask = DBTechTypesToPlanes(&subMask);
 	    if ((pmask != 0) && !PlaneMaskHasPlane(pmask, DBPlane(tt)))
 	    {
- 		/* Record substrate tile if it exists */
+ 		/* Record substrate tiles if they exist */
+		dtarg.rdta_term = -1;		/* Indicates substrate */
 		for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
-		{
 		    if (PlaneMaskHasPlane(pmask, pNum))
-		    {
-			tp = PlaneGetHint(Def->cd_planes[pNum]);
-			GOTOPOINT(tp, &(TileList->area.r_ll));
-			PlaneSetHint(Def->cd_planes[pNum], tp);
-
-			ttype = TiGetType(tp);
-			if (TTMaskHasType(&subMask, ttype))
-			{
-			    he = HashFind(devNodeTable, (char *)tp);
-			    resdevList = (resDevTerm *)HashGetValue(he);
-			    resdevRec = (resDevTerm *)mallocMagic(sizeof(resDevTerm));
-			    resdevRec->rdt_term = -1;	/* Indicates substrate */
-			    resdevRec->rdt_tile = tile;
-			    resdevRec->rdt_next = resdevList;
-			    HashSetValue(he, (char *)resdevRec);
-			}
-		    }
-		}
+			DBSrPaintArea((Tile *)NULL, Def->cd_planes[pNum],
+				&TileList->area, &subMask, resRecordDevTerm,
+				(ClientData)&dtarg);
 	    }
 
 	    /* Record terminal tiles on other planes, if they exist */
@@ -1012,28 +1046,13 @@ ResPreProcessDevices(TileList, DeviceList, Def, devNodeTable)
 		pmask = DBTechTypesToPlanes(&termMask);
 		if ((pmask != 0) && !PlaneMaskHasPlane(pmask, DBPlane(tt)))
 		{
-		    /* Record terminal tile if it exists */
+		    /* Record terminal tiles if they exist */
+		    dtarg.rdta_term = i;
 		    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
-		    {
 			if (PlaneMaskHasPlane(pmask, pNum))
-			{
-			    tp = PlaneGetHint(Def->cd_planes[pNum]);
-			    GOTOPOINT(tp, &(TileList->area.r_ll));
-			    PlaneSetHint(Def->cd_planes[pNum], tp);
-
-			    ttype = TiGetType(tp);
-			    if (TTMaskHasType(&termMask, ttype))
-			    {
-				he = HashFind(devNodeTable, (char *)tp);
-			        resdevList = (resDevTerm *)HashGetValue(he);
-			        resdevRec = (resDevTerm *)mallocMagic(sizeof(resDevTerm));
-				resdevRec->rdt_term = i;
-			        resdevRec->rdt_tile = tile;
-			        resdevRec->rdt_next = resdevList;
-			        HashSetValue(he, (char *)resdevRec);
-			    }
-			}
-		    }
+			    DBSrPaintArea((Tile *)NULL, Def->cd_planes[pNum],
+				    &TileList->area, &termMask, resRecordDevTerm,
+				    (ClientData)&dtarg);
 		}
 	    }
 	}
