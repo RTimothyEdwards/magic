@@ -223,6 +223,47 @@ extRegionAreaFunc(tile, dinfo, arg)
     return (0);
 }
 
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * extLabelListAdd --
+ *
+ * Add a label to a region's label list.  Port labels go at the front of
+ * the list;  other labels go after any port labels.  The first label in
+ * the list becomes the name of the node, so this ensures that a node
+ * containing a port is named after a port.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Modifies the list pointed to by "listp".
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+extLabelListAdd(
+    LabelList **listp,		/* Pointer to the region's label list */
+    LabelList *ll)		/* Label list entry to add */
+{
+    LabelList *fport;
+
+    if ((ll->ll_attr == LL_PORTATTR) || (*listp == NULL))
+    {
+	ll->ll_next = *listp;
+	*listp = ll;
+	return;
+    }
+
+    /* Place *after* any labels with LL_PORTATTR */
+    fport = *listp;
+    while ((fport->ll_next != NULL) && (fport->ll_next->ll_attr == LL_PORTATTR))
+	fport = fport->ll_next;
+
+    ll->ll_next = fport->ll_next;
+    fport->ll_next = ll;
+}
 
 /*
  * ----------------------------------------------------------------------------
@@ -315,23 +356,7 @@ ExtLabelRegions(def, connTo, nodeList, clipArea)
 		else
 		    ll->ll_attr = LL_NOATTR;
 
-		if ((lab->lab_flags & PORT_DIR_MASK) || (reg->lreg_labels == NULL))
-		{
-		    ll->ll_next = reg->lreg_labels;
-		    reg->lreg_labels = ll;
-		}
-		else
-		{
-		    LabelList *fport = reg->lreg_labels;
-
-		    /* Place *after* any labels with LL_PORTATTR */
-		    while ((fport->ll_next != NULL) &&
-				(fport->ll_next->ll_attr == LL_PORTATTR))
-			fport = fport->ll_next;
-
-		    ll->ll_next = fport->ll_next;
-		    fport->ll_next = ll;
-		}
+		extLabelListAdd(&reg->lreg_labels, ll);
 		break;
 	    }
 	    else if (locconn)
@@ -369,8 +394,7 @@ ExtLabelRegions(def, connTo, nodeList, clipArea)
 		    	else
 			    ll->ll_attr = LL_NOATTR;
 
-			ll->ll_next = temp_subsnode->nreg_labels;
-			temp_subsnode->nreg_labels = ll;
+			extLabelListAdd(&temp_subsnode->nreg_labels, ll);
 		    }
 		}
 		else
@@ -489,23 +513,7 @@ ExtLabelOneRegion(def, connTo, reg)
 		else
 		    ll->ll_attr = LL_NOATTR;
 
-		if ((lab->lab_flags & PORT_DIR_MASK) || (reg->nreg_labels == NULL))
-		{
-		    ll->ll_next = reg->nreg_labels;
-		    reg->nreg_labels = ll;
-		}
-		else
-		{
-		    LabelList *fport = reg->nreg_labels;
-
-		    /* Place *after* any labels with LL_PORTATTR */
-		    while ((fport->ll_next != NULL) &&
-				(fport->ll_next->ll_attr == LL_PORTATTR))
-			fport = fport->ll_next;
-
-		    ll->ll_next = fport->ll_next;
-		    fport->ll_next = ll;
-		}
+		extLabelListAdd(&reg->nreg_labels, ll);
 		break;
 	    }
 	}
