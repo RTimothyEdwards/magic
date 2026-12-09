@@ -1674,6 +1674,13 @@ ResSetPathRes(ResisData *resisdata)
     }
     ASSERT(ResNodeAtOrigin != NULL, "ResDoSimplify");
     resPathNode(ResNodeAtOrigin);
+
+    /* A net made of unconnected parts has a starting node of zero	*/
+    /* resistance in each part (see resProcessParts()).			*/
+    for (node = ResNodeList; node != NULL; node = node->rn_more)
+	if ((node->rn_noderes == 0) && (node != ResNodeAtOrigin))
+	    resPathNode(node);
+
     while (HeapRemoveTop(&ResistorHeap,&he))
 	resPathRes((resResistor *)he.he_id);
 }

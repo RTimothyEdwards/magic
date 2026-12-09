@@ -222,6 +222,19 @@ ResReadExt(CellDef *def)
     }
     fclose(fp);
 
+    /* Report nets made of unconnected parts with the same name.  Each
+     * part will be extracted, but the parts are connected only by name.
+     */
+    for (curnode = ResOriginalNodes; curnode; curnode = curnode->nextnode)
+    {
+	ResNodePart *part;
+
+	if (curnode->parts == NULL) continue;
+	for (n = 1, part = curnode->parts; part; part = part->rnp_next) n++;
+	TxError("Warning:  Net \"%s\" in cell %s has %d unconnected parts "
+		"with the same name.\n", curnode->name, def->cd_name, n);
+    }
+
     /* Find all the parent CellDefs of "def" and read the .ext file of
      * each one to find where connections are made to this cell from
      * parent cells.  Place drive points at each connection point.
@@ -535,21 +548,44 @@ ResReadNode(int argc, char *argv[], double resistScale, double capScale)
     entry = HashFind(&ResNodeTable, argv[NODES_NODENAME]);
     node = ResExtInitNode(entry);
 
-    node->location.p_x = atoi(argv[NODES_NODEX]);
-    node->location.p_y = atoi(argv[NODES_NODEY]);
-    node->type = DBTechNameType(argv[NODES_NODETYPE]);
+    /* A second "node" record with the same name is a part of the net
+     * that is not connected to the first (e.g., two power rails with
+     * the same port name, connected at a higher level).  Keep the
+     * location of each part, so that all of them are extracted.
+     */
+    if (node->status & NODERECORD)
+    {
+	ResNodePart *part;
+
+	part = (ResNodePart *)mallocMagic(sizeof(ResNodePart));
+	part->rnp_loc.p_x = atoi(argv[NODES_NODEX]);
+	part->rnp_loc.p_y = atoi(argv[NODES_NODEY]);
+	part->rnp_type = DBTechNameType(argv[NODES_NODETYPE]);
+	part->rnp_next = node->parts;
+	node->parts = part;
+    }
+    else
+    {
+	node->location.p_x = atoi(argv[NODES_NODEX]);
+	node->location.p_y = atoi(argv[NODES_NODEY]);
+	node->type = DBTechNameType(argv[NODES_NODETYPE]);
+    }
     node->status |= NODERECORD;
     noderesist = atoi(argv[NODES_NODERES]);
     if (noderesist < 0) noderesist = INFINITY;
-    /* Make sure node resistance is in units of milliohms */
-    node->resistance = (float)((double)noderesist * resistScale);
+    /* Make sure node resistance is in units of milliohms.  For a net
+     * in parts, use the largest of the lumped resistances.
+     */
+    node->resistance = MAX(node->resistance,
+		(float)((double)noderesist * resistScale));
 
     /* Capacitance to substrate.  (Coupling capacitance is added from	*/
     /* the "cap" records by ResReadCapacitor().)			*/
     node->nodecap = MagAtof(argv[NODES_NODECAP]) * capScale;
     node->capacitance += node->nodecap;
 
-    if (node->type == -1)
+    if ((node->type == -1) || ((node->parts != NULL) &&
+		(node->parts->rnp_type == -1)))
     {
 	TxError("Bad tile type name in .ext file for node %s\n", node->name);
 	return NULL;
@@ -1241,6 +1277,7 @@ ResExtInitNode(entry)
 	node->sinkpoints = NULL;
 	node->location.p_x = INFINITY;
 	node->location.p_y = INFINITY;
+	node->parts = NULL;
     }
     return node;
 }

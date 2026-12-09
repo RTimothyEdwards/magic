@@ -167,6 +167,13 @@ ExtResisForDef(celldef, resisdata)
 	    freeMagic((char *)sptr);
 	    sptr = snext;
 	}
+	while (node->parts != NULL)
+	{
+	    ResNodePart *part = node->parts;
+
+	    node->parts = part->rnp_next;
+	    freeMagic((char *)part);
+	}
 	freeMagic((char *) node);
     }
     HashKill(&ResNodeTable);

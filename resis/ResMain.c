@@ -708,51 +708,27 @@ ResFindNewContactTiles(contacts)
 /*
  *--------------------------------------------------------------------------
  *
- * ResProcessTiles --
+ * resProcessQueue --
  *
- * Calls ResEachTile with processed tiles belonging to nodes in ResNodeQueue.
- * When all the tiles corresponding to a node have been processed, the node
- * is moved to ResNodeList.
+ * Process nodes in ResNodeQueue, calling ResEachTile on the tiles that
+ * belong to each node.  When all the tiles corresponding to a node have
+ * been processed, the node is moved to ResNodeList.
  *
- *  Results:  Return 1 if any error occurred, 0 otherwise.
+ *  Results:  None.
  *
  *  Side Effects: Cleans extraneous linked lists from nodes.
  *
  *--------------------------------------------------------------------------
  */
 
-int
-ResProcessTiles(resisdata, origin, devNodeTable)
-    ResisData	*resisdata;
-    Point	*origin;
-    HashTable	*devNodeTable;
+void
+resProcessQueue(
+    HashTable	*devNodeTable)
 {
-    Tile 	*startTile;
     int 	tilenum, merged;
     resNode	*resptr2;
     jElement	*workingj;
     cElement	*workingc;
-    ResFixPoint	*fix;
-    resNode	*resptr;
-    int		(*tilefunc)();
-
-    if (ResOptionsFlags & ResOpt_Signal)
-    {
-        startTile = FindStartTile(resisdata, origin);
-        if (startTile == NULL)
-	    return 1;
-	resCurrentNode = NULL;
-	ResStartTile(startTile, origin->p_x, origin->p_y);
-	(void) ResEachTile(startTile, devNodeTable);
-    }
-#ifdef PARANOID
-    else
-    {
-    	TxError("Unknown analysis type in ResProcessTiles\n");
-    }
-#endif
-
-    /* Process Everything else */
 
     while (ResNodeQueue != NULL)
     {
@@ -835,15 +811,165 @@ ResProcessTiles(resisdata, origin, devNodeTable)
 	    {
 		ResNodeList->rn_less = resptr2;
 	    }
-	    if (resptr2->rn_noderes == 0)
-	    {
+	    /* With a net in parts, each part has a node with zero	*/
+	    /* resistance;  the origin is the one in the first part.	*/
+	    if ((resptr2->rn_noderes == 0) && (ResNodeAtOrigin == NULL))
 		ResNodeAtOrigin = resptr2;
-	    }
 	    ResNodeList = resptr2;
 	    ResCleanNode(resptr2, FALSE, &ResNodeList, &ResNodeQueue);
 	    ResDoneWithNode(resptr2);
 	}
     }
+}
+
+/*
+ *--------------------------------------------------------------------------
+ *
+ * resProcessParts --
+ *
+ * A net may be made of parts that are not connected together but have
+ * the same name (see ResReadNode()).  After the part containing the
+ * starting point has been processed, process each part that was not
+ * reached, starting from the location given in its "node" record.
+ * Each part gets a starting node of zero resistance.  If no node in
+ * the part carries the name of the net (as a port does), then the
+ * starting node is given the name of the net, so that the part is
+ * joined to the rest of the net by name, as it is without R-C
+ * extraction.
+ *
+ *  Results:  None.
+ *
+ *  Side Effects: Adds nodes and resistors to ResNodeList and ResResList.
+ *
+ *--------------------------------------------------------------------------
+ */
+
+void
+resProcessParts(
+    ResExtNode	*node,
+    HashTable	*devNodeTable)
+{
+    ResNodePart	first, *part;
+    resNode	*oldList, *rn, *startNode;
+    Tile	*tile;
+    TileType	ttype, dinfo;
+    resInfo	*ri;
+    int		pNum;
+    bool	named;
+
+    if (node->parts == NULL) return;
+
+    /* The part at the node's own location may not contain the start
+     * point, so treat it like the other parts.
+     */
+    first.rnp_loc = node->location;
+    first.rnp_type = node->type;
+    first.rnp_next = node->parts;
+
+    for (part = &first; part != NULL; part = part->rnp_next)
+    {
+	/* The substrate is handled separately (and a bad type was	*/
+	/* already reported when reading the .ext file).		*/
+	if (part->rnp_type <= TT_SPACE) continue;
+
+	/* Find a tile of the part at its location.  A contact type has
+	 * been dissolved into its residues, so check all of its planes.
+	 */
+	tile = NULL;
+	for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+	{
+	    Plane *plane;
+
+	    if (!PlaneMaskHasPlane(DBTypePlaneMaskTbl[part->rnp_type], pNum))
+		continue;
+	    plane = ResUse->cu_def->cd_planes[pNum];
+	    tile = PlaneGetHint(plane);
+	    GOTOPOINT(tile, &part->rnp_loc);
+	    PlaneSetHint(plane, tile);
+	    ttype = DBTypeAtPoint(tile, &part->rnp_loc, &dinfo);
+	    if ((ttype != TT_SPACE) && (TiGetClient(tile) != CLIENTDEFAULT))
+		break;
+	    tile = NULL;
+	}
+	if (tile == NULL)
+	{
+	    TxError("Node %s:  Did not find the net layout at (%d %d).\n",
+			node->name, part->rnp_loc.p_x, part->rnp_loc.p_y);
+	    continue;
+	}
+
+	/* Part was already reached (it is connected after all) */
+	ri = (resInfo *)TiGetClientPTR(tile);
+	if (ri->ri_status & RES_TILE_DONE) continue;
+
+	oldList = ResNodeList;
+	resCurrentNode = NULL;
+	ResStartTile(tile, part->rnp_loc.p_x, part->rnp_loc.p_y);
+	(void) ResEachTile(tile, devNodeTable);
+	resProcessQueue(devNodeTable);
+
+	/* Find the starting node of this part, and check for a node with
+	 * the net name.  Nodes of this part were added to the front of
+	 * ResNodeList.
+	 */
+	startNode = NULL;
+	named = FALSE;
+	for (rn = ResNodeList; (rn != NULL) && (rn != oldList); rn = rn->rn_more)
+	{
+	    if ((rn->rn_noderes == 0) && (startNode == NULL))
+		startNode = rn;
+	    if ((rn->rn_name != NULL) && !strcmp(rn->rn_name, node->name))
+		named = TRUE;
+	}
+	if (!named && (startNode != NULL) && (startNode->rn_name == NULL))
+	    startNode->rn_name = node->name;
+    }
+}
+
+/*
+ *--------------------------------------------------------------------------
+ *
+ * ResProcessTiles --
+ *
+ * Starting from the origin, calls ResEachTile with processed tiles
+ * belonging to nodes in ResNodeQueue (see resProcessQueue()).  Then
+ * process any parts of the net not connected to the origin (see
+ * resProcessParts()).
+ *
+ *  Results:  Return 1 if any error occurred, 0 otherwise.
+ *
+ *  Side Effects: Cleans extraneous linked lists from nodes.
+ *
+ *--------------------------------------------------------------------------
+ */
+
+int
+ResProcessTiles(resisdata, origin, devNodeTable, node)
+    ResisData	*resisdata;
+    Point	*origin;
+    HashTable	*devNodeTable;
+    ResExtNode	*node;
+{
+    Tile 	*startTile;
+
+    if (ResOptionsFlags & ResOpt_Signal)
+    {
+        startTile = FindStartTile(resisdata, origin);
+        if (startTile == NULL)
+	    return 1;
+	resCurrentNode = NULL;
+	ResStartTile(startTile, origin->p_x, origin->p_y);
+	(void) ResEachTile(startTile, devNodeTable);
+    }
+#ifdef PARANOID
+    else
+    {
+    	TxError("Unknown analysis type in ResProcessTiles\n");
+    }
+#endif
+
+    resProcessQueue(devNodeTable);
+    resProcessParts(node, devNodeTable);
     return(0);
 }
 
@@ -1285,6 +1411,7 @@ ResExtractNet(node, resisdata, cellname)
     HashTable		DevNodeTable;
     HashSearch		hs;
     HashEntry		*he;
+    ResNodePart		*part;
 
     /* Make sure all global network variables are reset */
 
@@ -1405,6 +1532,23 @@ ResExtractNet(node, resisdata, cellname)
 	TxError("Node %s:  Did not find the net layout at node location (%d %d).\n",
 		node->name, node->location.p_x, node->location.p_y);
 	return TRUE;
+    }
+
+    /* Copy any other parts of the net that have the same name but are
+     * not connected (see ResReadNode()).
+     */
+    for (part = node->parts; part != NULL; part = part->rnp_next)
+    {
+	if (part->rnp_type <= TT_SPACE) continue;
+
+	scx.scx_area.r_ll.p_x = part->rnp_loc.p_x - 2;
+	scx.scx_area.r_ll.p_y = part->rnp_loc.p_y - 2;
+	scx.scx_area.r_ur.p_x = part->rnp_loc.p_x + 2;
+	scx.scx_area.r_ur.p_y = part->rnp_loc.p_y + 2;
+	TTMaskZero(&FirstTileMask);
+	TTMaskSetMask(&FirstTileMask, &DBConnectTbl[part->rnp_type]);
+	DBTreeCopyConnectMode(&scx, &FirstTileMask, 0, ResCopyMask, &TiPlaneRect,
+				SEL_DO_LABELS, ResUse, DB_CONN_PHYSICAL);
     }
 
     TTMaskZero(&ResTermTypesBitMask);
@@ -1561,7 +1705,7 @@ ResExtractNet(node, resisdata, cellname)
     ResPreProcessDevices(DevTiles, ResDevList, ResUse->cu_def, &DevNodeTable);
 
     /* do extraction */
-    result = ResProcessTiles(resisdata, &startpoint, &DevNodeTable);
+    result = ResProcessTiles(resisdata, &startpoint, &DevNodeTable, node);
 
     /* Free remaining table entries (if any) */
     HashStartSearch(&hs);

@@ -353,6 +353,18 @@ typedef struct rdev
      char               *rs_dattr;
 } RDev;
 
+/* A part of a net that has the same name as another part of the net
+ * but is not connected to it (a second "node" record in the .ext file
+ * with the same name).
+ */
+
+typedef struct resnodepart
+{
+    struct resnodepart	*rnp_next;	/* Next part			  */
+    Point		rnp_loc;	/* Location from the "node" record */
+    TileType		rnp_type;	/* Tile type at location	  */
+} ResNodePart;
+
 typedef struct resextnode
 {
     struct resextnode	*nextnode;	/* next node in OriginalNodes 	  */
@@ -380,6 +392,9 @@ typedef struct resextnode
     char		*capnode;	/* If node was killed, the name	  */
 					/* of the subnode that takes its  */
 					/* coupling capacitors		  */
+    ResNodePart		*parts;		/* Unconnected parts of the net	  */
+					/* with the same name (other than */
+					/* the one at "location")	  */
 } ResExtNode;
 
 /* A coupling capacitor ("cap" record) read from the .ext file */
