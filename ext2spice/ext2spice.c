@@ -4505,15 +4505,23 @@ EFHNSprintf(
 	convertBrackets = (EFOutputFlags & EF_CONVERTBRACKETS);
 	while ((c = *cp++))
 	{
+	    /* Global ('!') and local ('#') markers are trimmed only	*/
+	    /* when they end the name;  elsewhere they are part of	*/
+	    /* the name and are kept.					*/
+
 	    switch (c)
 	    {
-		case '!':	if (!trimGlob) *str++ = c; break;
-		case '.':	*str++ = (esFormat == HSPICE)?'@':'.'; break;
+		case '!':
+		    if (!trimGlob || (*cp != '\0')) *str++ = c;
+		    break;
+		case '#':
+		    if (!trimLocal || (*cp != '\0')) *str++ = c;
+		    break;
+		case '.':	*str++ = (esFormat == HSPICE) ? '@' : '.'; break;
 		case '=':	if (convertEqual) *str++ = ':'; break;
 		case ',':	if (convertComma) *str++ = '|'; break;
 		case '[':	*str++ = (convertBrackets) ? '_' : '['; break;
 		case ']':	*str++ = (convertBrackets) ? '_' : ']'; break;
-		case '#':	if (trimLocal) break;	// else fall through
 		default:	*str++ = c; break;
 	    }
 	}
