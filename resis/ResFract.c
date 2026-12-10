@@ -85,14 +85,14 @@ enumerate:
 	if (SigInterruptPending)
 	    return (1);
 
-	if ((tt = TiGetType(resSrTile)) != TT_SPACE)
+	if (!IsSplit(resSrTile) && (tt = TiGetType(resSrTile)) != TT_SPACE)
 	{
 	    resTopTile = RT(resSrTile);
 	    while (RIGHT(resTopTile) > LEFT(resSrTile))
 	    {
 	     	TileType ntt = TiGetType(resTopTile);
 
-		if (ntt != tt)
+		if (IsSplit(resTopTile) || ntt != tt)
 		{
 		    resTopTile = BL(resTopTile);
 		    continue;
@@ -175,7 +175,7 @@ ResCheckConcavity(bot, top, tt)
      *        ^--here
      */
 
-    if (RIGHT(top) > RIGHT(bot) && TiGetType(TR(bot)) != tt)
+    if (RIGHT(top) > RIGHT(bot) && TiGetLeftType(TR(bot)) != tt)
     {
 	int xpos = RIGHT(bot);
 	int ypos = BOTTOM(top);
@@ -197,7 +197,7 @@ ResCheckConcavity(bot, top, tt)
     if (RIGHT(top) < RIGHT(bot))
     {
 	for (tp = TR(top); BOTTOM(tp) > BOTTOM(top); tp = LB(tp));
-	if (TiGetType(tp) != tt)
+	if (TiGetLeftType(tp) != tt)
 	{
 	    int	xpos = RIGHT(top);
 	    int	ypos = BOTTOM(top);
@@ -220,7 +220,7 @@ ResCheckConcavity(bot, top, tt)
     if (LEFT(top) < LEFT(bot))
     {
 	for (tp = BL(bot); TOP(tp) < TOP(bot); tp = RT(tp));
-	if (TiGetType(tp) != tt)
+	if (TiGetRightType(tp) != tt)
 	{
 	    int	xpos = LEFT(bot);
 	    int	ypos = BOTTOM(top);
@@ -240,7 +240,7 @@ ResCheckConcavity(bot, top, tt)
       *	YYYYYYY
       */
 
-    if (LEFT(top) > LEFT(bot) && TiGetType(BL(top)) != tt)
+    if (LEFT(top) > LEFT(bot) && TiGetRightType(BL(top)) != tt)
     {
 	int	xpos = LEFT(top);
 	int	ypos = BOTTOM(top);
@@ -282,7 +282,7 @@ resWalkup(tile, tt, xpos, ypos, func)
     Tile	*tp;
 
     pt.p_x = xpos;
-    while (TiGetType(tile) == tt)
+    while (!IsSplit(tile) && TiGetType(tile) == tt)
     {
 	if (xpos == LEFT(tile))
 	{
@@ -290,7 +290,7 @@ resWalkup(tile, tt, xpos, ypos, func)
 	    for (tp = BL(tile); TOP(tp) <= ypos; tp = RT(tp));
 	    for (; BOTTOM(tp) < TOP(tile); tp = RT(tp))
 	    {
-	       	if (TiGetType(tp) != tt) return(BOTTOM(tp));
+	       	if (IsSplit(tp) || TiGetType(tp) != tt) return(BOTTOM(tp));
 	    }
 	}
 	else
@@ -316,7 +316,7 @@ resWalkdown(tile, tt, xpos, ypos, func)
     Tile	*endt;
 
     pt.p_x = xpos;
-    while (TiGetType(tile) == tt)
+    while (!IsSplit(tile) && TiGetType(tile) == tt)
     {
 	if (xpos == LEFT(tile))
 	{
@@ -324,7 +324,7 @@ resWalkdown(tile, tt, xpos, ypos, func)
 	    endt = NULL;
 	    for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
 	    {
-	       	if (TiGetType(tp) != tt)
+	       	if (IsSplit(tp) || TiGetType(tp) != tt)
 		{
 		    if (BOTTOM(tp) < ypos) endt = tp;
 		}
@@ -356,7 +356,7 @@ resWalkright(tile, tt, xpos, ypos, func)
     Tile	*tp;
 
     pt.p_y = ypos;
-    while (TiGetType(tile) == tt)
+    while (!IsSplit(tile) && TiGetType(tile) == tt)
     {
 	if (ypos == BOTTOM(tile))
 	{
@@ -364,7 +364,7 @@ resWalkright(tile, tt, xpos, ypos, func)
 	    for (tp = LB(tile); LEFT(tp) < xpos; tp = TR(tp));
 	    for (; LEFT(tp) < RIGHT(tile); tp = TR(tp))
 	    {
-	       	 if (TiGetType(tp) != tt) return(LEFT(tp));
+	       	 if (IsSplit(tp) || TiGetType(tp) != tt) return(LEFT(tp));
 	    }
 	}
 	else
@@ -390,7 +390,7 @@ resWalkleft(tile, tt, xpos, ypos, func)
     Tile	*endt;
 
     pt.p_y = ypos;
-    while (TiGetType(tile) == tt)
+    while (!IsSplit(tile) && TiGetType(tile) == tt)
     {
 	if (ypos == BOTTOM(tile))
 	{
@@ -398,7 +398,7 @@ resWalkleft(tile, tt, xpos, ypos, func)
 	    endt = NULL;
 	    for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
 	    {
-	       	if (TiGetType(tp) != tt)
+	       	if (IsSplit(tp) || TiGetType(tp) != tt)
 		{
 		    if (LEFT(tp) < xpos) endt = tp;
 		}
@@ -439,14 +439,18 @@ ResSplitX(tile, x)
 
 {
     Tile        *delayed = NULL; /* delayed free to extend lifetime */
-    TileType	tt = TiGetType(tile);
-    Tile	*tp = TiSplitX(tile, x);
+    TileType	tt;
+    Tile	*tp;
     Tile	*tp2;
 
+    if (IsSplit(tile)) return tile;
+
+    tt = TiGetType(tile);
+    tp = TiSplitX(tile, x);
     TiSetBody(tp, tt);
     /* check to see if we can combine with the tiles above or below us */
     tp2 = RT(tile);
-    if (TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tile) && RIGHT(tp2) == RIGHT(tile))
+    if (!IsSplit(tp2) && TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tile) && RIGHT(tp2) == RIGHT(tile))
     {
      	if (tp2 == resSrTile)
 	{
@@ -461,7 +465,7 @@ ResSplitX(tile, x)
 	}
     }
     tp2 = LB(tile);
-    if (TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tile) && RIGHT(tp2) == RIGHT(tile))
+    if (!IsSplit(tp2) && TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tile) && RIGHT(tp2) == RIGHT(tile))
     {
      	if (tp2 == resSrTile)
 	{
@@ -477,13 +481,13 @@ ResSplitX(tile, x)
     }
     /* do the same checks with the newly created tile */
     tp2 = RT(tp);
-    if (TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tp) && RIGHT(tp2) == RIGHT(tp))
+    if (!IsSplit(tp2) && TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tp) && RIGHT(tp2) == RIGHT(tp))
     {
 	TiJoinY1(&delayed, tp2, tp, resFracPlane);
 	tp = tp2;
     }
     tp2 = LB(tp);
-    if (TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tp) && RIGHT(tp2) == RIGHT(tp))
+    if (!IsSplit(tp2) && TiGetType(tp2) == tt && LEFT(tp2) == LEFT(tp) && RIGHT(tp2) == RIGHT(tp))
     {
 	TiJoinY1(&delayed, tp2, tp, resFracPlane);
     }
