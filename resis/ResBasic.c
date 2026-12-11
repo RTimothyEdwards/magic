@@ -191,13 +191,13 @@ ResEachTile(tile, devNodeTable)
 
 	if (tstructs->ri_status & RES_TILE_DEV)
  	{
-	    if (tstructs->deviceList->rd_fet_gate == NULL)
+	    if (tstructs->deviceList->rd_gate == NULL)
 	    {
 		int x = (LEFT(tile) + RIGHT(tile)) >> 1;
 		int y = (TOP(tile) + BOTTOM(tile)) >> 1;
 
 		resptr = (resNode *) mallocMagic((unsigned)(sizeof(resNode)));
-		tstructs->deviceList->rd_fet_gate = resptr;
+		tstructs->deviceList->rd_gate = resptr;
 		tcell = (tElement *) mallocMagic((unsigned)(sizeof(tElement)));
 		tcell->te_thist = tstructs->deviceList;
 		tcell->te_nextt = NULL;

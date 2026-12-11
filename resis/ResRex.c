@@ -96,7 +96,7 @@ ExtResisForDef(celldef, resisdata)
     devPtr     *tptr, *oldtptr;
     ResConnect *sptr, *snext;
     ResExtNode  *node;
-    int                result, idx;
+    int                result, idx, i;
     char       *devname;
 
     ResRDevList = NULL;
@@ -193,6 +193,11 @@ ExtResisForDef(celldef, resisdata)
 	    freeMagic((char *)oldRDev->layout);
 	    oldRDev->layout = NULL;
 	}
+	for (i = 0; i < oldRDev->rs_nterms; i++)
+	    if (oldRDev->rs_attrs[i] != RDEV_NOATTR)
+		freeMagic(oldRDev->rs_attrs[i]);
+	freeMagic((char *)oldRDev->rs_attrs);
+	freeMagic((char *)oldRDev->rs_terms);
 	freeMagic((char *)oldRDev);
     }
 }
@@ -1093,6 +1098,76 @@ ResCheckPorts(cellDef)
 /*
  *-------------------------------------------------------------------------
  *
+ * resRDevTerm --
+ *
+ *	Get terminal "idx" of a device read from the .ext file (see RDev
+ *	in resis.h), or NULL if the device does not have that terminal.
+ *
+ * Results:
+ *	The node of the terminal, or NULL.
+ *
+ * Side effects:
+ *	None.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static ResExtNode *
+resRDevTerm(
+    RDev *dev,
+    int idx)
+{
+    return (idx < dev->rs_nterms) ? dev->rs_terms[idx] : (ResExtNode *)NULL;
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * resRDevParallel --
+ *
+ *	Determine if two devices read from the .ext file are in parallel:
+ *	they have the same gate and the same other terminals (but not
+ *	necessarily the same substrate).  The two terminals of a device
+ *	with two terminals besides the gate (a FET's source and drain) may
+ *	be swapped.
+ *
+ * Results:
+ *	TRUE if the devices are in parallel, FALSE if not.
+ *
+ * Side effects:
+ *	None.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static bool
+resRDevParallel(
+    RDev *t1,
+    RDev *t2)
+{
+    ResExtNode *a1, *b1, *a2, *b2;
+    int i;
+
+    if (t1->rs_terms[RT_GATE] != t2->rs_terms[RT_GATE]) return FALSE;
+
+    if ((t1->rs_nterms <= RT_TERM + 2) && (t2->rs_nterms <= RT_TERM + 2))
+    {
+	a1 = resRDevTerm(t1, RT_TERM);
+	b1 = resRDevTerm(t1, RT_TERM + 1);
+	a2 = resRDevTerm(t2, RT_TERM);
+	b2 = resRDevTerm(t2, RT_TERM + 1);
+	return ((a1 == a2) && (b1 == b2)) || ((a1 == b2) && (b1 == a2));
+    }
+    if (t1->rs_nterms != t2->rs_nterms) return FALSE;
+    for (i = RT_TERM; i < t1->rs_nterms; i++)
+	if (t1->rs_terms[i] != t2->rs_terms[i])
+	    return FALSE;
+    return TRUE;
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * ResProcessNode ---
  *
  *	Do resistance extraction for a single network.
@@ -1191,9 +1266,9 @@ ResProcessNode(
 	 * at the end, so once the first gate terminal is reached,
 	 * there are no more drivers to be found.
 	 */
-	if (ptr->terminal == GATE)
+	if (ptr->terminal == RT_GATE)
 	    break;
-	else if (ptr->terminal != SUBS)
+	else if (ptr->terminal != RT_SUBS)
 	{
 	    /* Sorting has put all parallel devices together, so
 	     * combine their total W/L
@@ -1204,10 +1279,7 @@ ResProcessNode(
 	    {
 		t1 = ptr->thisDev;
 		t2 = ptr->nextDev->thisDev;
-		if (t1->gate != t2->gate) break;
-		if ((t1->source != t2->source || t1->drain != t2->drain) &&
-			(t1->source != t2->drain || t1->drain != t2->source))
-		    break;
+		if (!resRDevParallel(t1, t2)) break;
 
 		/* Sum the W/L value of devices in parallel */
 		totWL += t2->rs_wl;
@@ -1553,11 +1625,97 @@ ResFixUpSinkpoints(ResConnect *sink,
 /*
  *-------------------------------------------------------------------------
  *
+ * resMissingTerm --
+ *
+ *	Report a terminal of a device that is connected to net "nodename"
+ *	according to the .ext file, but was not found in the layout.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Prints an error message.  Marks the node so that it is not
+ *	removed.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static void
+resMissingTerm(
+    int idx,			/* Terminal index (see RDev in resis.h) */
+    resDevice *layoutDev,
+    ResExtNode *extNode,
+    char *nodename)
+{
+    if (idx == RT_GATE)
+	TxError("Missing gate connection");
+    else if (idx == RT_SUBS)
+	TxError("Missing substrate connection");
+    else
+	TxError("Missing terminal %d connection", idx - RT_TERM + 1);
+    TxError(" of device at (%d %d) on net %s\n",
+		layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
+		nodename);
+    extNode->status |= DONTKILL;
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * resFixUpTerm --
+ *
+ *	Connect terminal "idx" of a device read from the .ext file to the
+ *	node "layoutnode" of the resistor network.  The node is named
+ *	"newname" unless it already has a name.  Then set "newname" to the
+ *	next name for net "nodename".
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	See ResFixDevName().  May decrement resNodeNum (if the node already
+ *	has a name, the new name is not used), and sets *notdecremented
+ *	to FALSE if so.  Increments resNodeNum for the next name.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static void
+resFixUpTerm(
+    char *newname,
+    char *nodename,
+    int idx,
+    RDev *extDev,
+    resNode *layoutnode,
+    bool *notdecremented)
+{
+    /* Cosmetic addition: If the layout device already has a name, the
+     * new one won't be used, so decrement resNodeNum.
+     */
+    if ((layoutnode->rn_name != NULL) && *notdecremented)
+    {
+	resNodeNum--;
+	*notdecremented = FALSE;
+    }
+    ResFixDevName(newname, idx, extDev, layoutnode);
+    layoutnode->rn_name = extDev->rs_terms[idx]->name;
+    sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * ResFixUpConnections --
  *
  *	Changes the connection to a terminal of a device.
  * 	The new name is formed by appending .t# to the old name.
  *	The new name is added to the hash table of node names.
+ *
+ *	Terminal n of the device in the .ext file (RT_TERM + n) is
+ *	the terminal found in the layout with the n'th terminal types of
+ *	the device.  The exception is a device with two terminals besides
+ *	the gate that have the same types (a symmetric FET's source and
+ *	drain), which may be found in the layout in either order.
  *
  * Results:
  *	None.
@@ -1577,9 +1735,10 @@ ResFixUpConnections(extDev, layoutDev, extNode, nodename)
     char		*nodename;
 {
     char	*newname;
-    int		notdecremented;
-    ExtDevice  *devptr;
-    resNode	*gate, *source, *drain, *subs;
+    bool	notdecremented, matched;
+    int		i;
+    resNode	*gate, *subs, *term, *t1, *t2;
+    resNode	**slots;
     bool	doPermute = FALSE;
 
     /* If we aren't doing output (i.e. this is just a statistical run)	*/
@@ -1588,15 +1747,13 @@ ResFixUpConnections(extDev, layoutDev, extNode, nodename)
     if ((ResOptionsFlags & ResOpt_DoExtFile) == 0)
 	return;
 
-    /* Check if device has symmetric source and drain, which will
-     * force a check for permutations of source and drain.
+    /* Check if the device has two terminals that may be swapped, which
+     * will force a check for permutations of the two terminals.
      */
-    devptr = extDev->rs_devptr;
-    if (devptr->exts_deviceSDCount > 1)
-	if (TTMaskIsZero(&devptr->exts_deviceSDTypes[1]) ||
-		TTMaskEqual(&devptr->exts_deviceSDTypes[0],
-		&devptr->exts_deviceSDTypes[1]))
-	    doPermute = TRUE;
+    if (ResDevSwappable(extDev->rs_devptr) &&
+		(extDev->rs_nterms <= RT_TERM + 2) &&
+		(layoutDev->rd_nterms <= RT_TERM + 2))
+	doPermute = TRUE;
 
     if (extDev->layout == NULL)
     {
@@ -1609,204 +1766,143 @@ ResFixUpConnections(extDev, layoutDev, extNode, nodename)
     sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
     notdecremented = TRUE;
 
-    if (extDev->gate == extNode)
+    if (extDev->rs_terms[RT_GATE] == extNode)
     {
-	if ((gate = layoutDev->rd_fet_gate) != NULL)
-	{
-	    /* Cosmetic addition: If the layout device already has a      */
-	    /* name, the new one won't be used, so we decrement resNodeNum */
-	    if (gate->rn_name != NULL)
-	    {
-	       	resNodeNum--;
-		notdecremented = FALSE;
-	    }
-
-	    ResFixDevName(newname, GATE, extDev, gate);
-	    gate->rn_name = extDev->gate->name;
-     	    sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
-	}
+	if ((gate = layoutDev->rd_gate) != NULL)
+	    resFixUpTerm(newname, nodename, RT_GATE, extDev, gate,
+			&notdecremented);
 	else
-	{
-	    TxError("Missing gate connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-	    extNode->status |= DONTKILL;
-	}
+	    resMissingTerm(RT_GATE, layoutDev, extNode, nodename);
     }
-    if (extDev->subs == extNode)
+    if (extDev->rs_terms[RT_SUBS] == extNode)
     {
-	if ((subs = layoutDev->rd_fet_subs) != NULL)
-	{
-	    if (subs->rn_name != NULL && notdecremented)
-	    {
-	       	resNodeNum--;
-		notdecremented = FALSE;
-	    }
-	    ResFixDevName(newname, SUBS, extDev, subs);
-	    subs->rn_name = extDev->subs->name;
-     	    sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
-	}
+	if ((subs = layoutDev->rd_subs) != NULL)
+	    resFixUpTerm(newname, nodename, RT_SUBS, extDev, subs,
+			&notdecremented);
 	else
-	{
-	    TxError("Missing substrate connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-	    extNode->status |= DONTKILL;
-	}
+	    resMissingTerm(RT_SUBS, layoutDev, extNode, nodename);
     }
 
-    if ((extDev->source == extNode) && doPermute)
-    {
-	/* Check for devices with only one terminal.  If it was cast as drain,	*/
-	/* then swap it with the source so that the code below handles it	*/
-	/* correctly.								*/
+    /* For a device with two terminals that may be swapped (such as a
+     * symmetric FET's source and drain), slots[0] and slots[1] are the
+     * two terminals found in the layout, in either order.
+     */
+    slots = &layoutDev->rd_terminals[RT_TERM];
 
-	if ((layoutDev->rd_fet_source == NULL) && (layoutDev->rd_fet_drain != NULL))
+    matched = TRUE;
+    if ((resRDevTerm(extDev, RT_TERM) == extNode) && doPermute)
+    {
+	/* Check for devices with only one terminal.  If it was cast as	*/
+	/* the second terminal, then swap it with the first so that the	*/
+	/* code below handles it correctly.				*/
+
+	if ((slots[0] == NULL) && (slots[1] != NULL))
 	{
-	    layoutDev->rd_fet_source = layoutDev->rd_fet_drain;
-	    layoutDev->rd_fet_drain = (struct resnode *)NULL;
+	    slots[0] = slots[1];
+	    slots[1] = (resNode *)NULL;
 	}
 
-     	if (extDev->drain == extNode)
+     	if (resRDevTerm(extDev, RT_TERM + 1) == extNode)
 	{
-	    if ((layoutDev->rd_fet_source != NULL) &&
-			(layoutDev->rd_fet_drain == NULL))
-	    {
-		/* Handle source/drain-tied devices */
-		if (extDev->drain == extDev->source)
-		    layoutDev->rd_fet_drain = layoutDev->rd_fet_source;
-	    }
+	    /* Handle devices with both terminals tied together */
+	    if ((slots[0] != NULL) && (slots[1] == NULL))
+		if (extDev->rs_terms[RT_TERM + 1] == extDev->rs_terms[RT_TERM])
+		    slots[1] = slots[0];
 
-	    if (((source = layoutDev->rd_fet_source) != NULL) &&
-	       	   ((drain = layoutDev->rd_fet_drain) != NULL))
+	    if (((t1 = slots[0]) != NULL) && ((t2 = slots[1]) != NULL))
 	    {
-	        if ((source->rn_name != NULL) && notdecremented)
+	        if ((t1->rn_name != NULL) && notdecremented)
 		{
 		    resNodeNum--;
 		    notdecremented = FALSE;
 		}
-	        ResFixDevName(newname, SOURCE, extDev, source);
-	        source->rn_name = extDev->source->name;
+	        ResFixDevName(newname, RT_TERM, extDev, t1);
+	        t1->rn_name = extDev->rs_terms[RT_TERM]->name;
 		(void)sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
-	        if (drain->rn_name != NULL)  resNodeNum--;
-	        ResFixDevName(newname, DRAIN, extDev, drain);
-	        drain->rn_name = extDev->drain->name;
+	        if (t2->rn_name != NULL)  resNodeNum--;
+	        ResFixDevName(newname, RT_TERM + 1, extDev, t2);
+	        t2->rn_name = extDev->rs_terms[RT_TERM + 1]->name;
 	       	/* one to each */
 	    }
 	    else
-	    {
-		TxError("Missing terminal connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-		extNode->status |= DONTKILL;
-	    }
+		resMissingTerm(RT_TERM, layoutDev, extNode, nodename);
 	}
 	else
 	{
-	    if ((source = layoutDev->rd_fet_source) != NULL)
+	    if ((t1 = slots[0]) != NULL)
 	    {
-		if ((drain = layoutDev->rd_fet_drain) != NULL)
+		if ((t2 = slots[1]) != NULL)
 		{
-		    if (source != drain)
+		    if (t1 != t2)
 		    {
-			if (drain->rn_why & (RES_NODE_ORIGIN | RES_NODE_SINK))
+			if (t2->rn_why & (RES_NODE_ORIGIN | RES_NODE_SINK))
 			{
-			   ResMergeNodes(drain, source, &ResNodeQueue,
+			   ResMergeNodes(t2, t1, &ResNodeQueue,
 					&ResNodeList);
-		  	   ResDoneWithNode(drain);
-			   source = drain;
+		  	   ResDoneWithNode(t2);
+			   t1 = t2;
 			}
 			else
 			{
-			   ResMergeNodes(source, drain, &ResNodeQueue,
+			   ResMergeNodes(t1, t2, &ResNodeQueue,
 					&ResNodeList);
-		  	   ResDoneWithNode(source);
-			   drain = source;
+		  	   ResDoneWithNode(t1);
+			   t2 = t1;
 			}
 		    }
-		    layoutDev->rd_fet_drain = (resNode *)NULL;
-	            if (source->rn_name != NULL)  resNodeNum--;
+		    slots[1] = (resNode *)NULL;
+	            if (t1->rn_name != NULL)  resNodeNum--;
 		}
 		else
 		{
-             	    if (source->rn_name != NULL && notdecremented)
+             	    if (t1->rn_name != NULL && notdecremented)
 		    {
 			resNodeNum--;
 			notdecremented = FALSE;
 		    }
 		}
-	        ResFixDevName(newname, SOURCE, extDev, source);
-	        source->rn_name = extDev->source->name;
-
+	        ResFixDevName(newname, RT_TERM, extDev, t1);
+	        t1->rn_name = extDev->rs_terms[RT_TERM]->name;
 	    }
 	    else
-	    {
-	       	TxError("Missing terminal connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-		extNode->status |= DONTKILL;
-	    }
+		resMissingTerm(RT_TERM, layoutDev, extNode, nodename);
 	}
     }
-    else if (extDev->source == extNode)
+    else if ((resRDevTerm(extDev, RT_TERM + 1) == extNode) && doPermute)
     {
-	/* Device only has 3 terminals, don't need to check for permutations */
+	/* Check for devices with only one terminal.  If it was cast as	*/
+	/* the first terminal, then swap it with the second so that the	*/
+	/* code below handles it correctly.				*/
 
-	if ((source = layoutDev->rd_fet_source) != NULL)
+	if ((slots[1] == NULL) && (slots[0] != NULL))
 	{
-	    if (source->rn_name != NULL && notdecremented)
+	    slots[1] = slots[0];
+	    slots[0] = (resNode *)NULL;
+	}
+
+	if ((t2 = slots[1]) != NULL)
+	{
+	    if ((t1 = slots[0]) != NULL)
 	    {
-	       	resNodeNum--;
-		notdecremented = FALSE;
-	    }
-
-	    ResFixDevName(newname, SOURCE, extDev, source);
-	    source->rn_name = extDev->source->name;
-     	    sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
-	}
-	else
-	{
-	    TxError("Missing source connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-	    extNode->status |= DONTKILL;
-	}
-    }
-    else if ((extDev->drain == extNode) && doPermute)
-    {
-	/* Check for devices with only one terminal.  If it was cast as source,	*/
-	/* then swap it with the drain so that the code below handles it	*/
-	/* correctly.								*/
-
-	if (layoutDev->rd_fet_drain == NULL && layoutDev->rd_fet_source != NULL)
-	{
-	    layoutDev->rd_fet_drain = layoutDev->rd_fet_source;
-	    layoutDev->rd_fet_source = (struct resnode *)NULL;
-	}
-
-	if ((drain = layoutDev->rd_fet_drain) != NULL)
-	{
-	    if ((source = layoutDev->rd_fet_source) != NULL)
-	    {
-		if (drain != source)
+		if (t2 != t1)
 		{
-		    if (source->rn_why & (RES_NODE_ORIGIN | RES_NODE_SINK))
+		    if (t1->rn_why & (RES_NODE_ORIGIN | RES_NODE_SINK))
 		    {
-			 ResMergeNodes(source, drain, &ResNodeQueue,
+			 ResMergeNodes(t1, t2, &ResNodeQueue,
 				&ResNodeList);
-		         ResDoneWithNode(source);
-			 drain = source;
+		         ResDoneWithNode(t1);
+			 t2 = t1;
 		    }
   		    else
 		    {
- 		         ResMergeNodes(drain, source, &ResNodeQueue,
+ 		         ResMergeNodes(t2, t1, &ResNodeQueue,
 				&ResNodeList);
-		         ResDoneWithNode(drain);
-			 source = drain;
+		         ResDoneWithNode(t2);
+			 t1 = t2;
 		    }
 		}
-		layoutDev->rd_fet_source = (resNode *) NULL;
-             	if (drain->rn_name != NULL)
+		slots[0] = (resNode *)NULL;
+             	if (t2->rn_name != NULL)
 		{
 		    resNodeNum--;
 		    notdecremented = FALSE;
@@ -1814,46 +1910,37 @@ ResFixUpConnections(extDev, layoutDev, extNode, nodename)
 	    }
 	    else
 	    {
-		if (drain->rn_name != NULL  && notdecremented)
+		if (t2->rn_name != NULL  && notdecremented)
 		{
 		    resNodeNum--;
 		    notdecremented = FALSE;
 		}
 	    }
-	    ResFixDevName(newname, DRAIN, extDev, drain);
-	    drain->rn_name = extDev->drain->name;
+	    ResFixDevName(newname, RT_TERM + 1, extDev, t2);
+	    t2->rn_name = extDev->rs_terms[RT_TERM + 1]->name;
 	}
 	else
-	{
-	    TxError("Missing terminal connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-	    extNode->status |= DONTKILL;
-	}
-    }
-    else if (extDev->drain == extNode)
-    {
-	if ((drain = layoutDev->rd_fet_drain) != NULL)
-	{
-	    if (drain->rn_name != NULL && notdecremented)
-	    {
-	       	resNodeNum--;
-		notdecremented = FALSE;
-	    }
-
-	    ResFixDevName(newname, DRAIN, extDev, drain);
-	    drain->rn_name = extDev->drain->name;
-     	    sprintf(newname, "%s%s%d", nodename, ".t", resNodeNum++);
-	}
-	else
-	{
-	    TxError("Missing drain connection of device at (%d %d) on net %s\n",
-			layoutDev->rd_inside.r_xbot, layoutDev->rd_inside.r_ybot,
-			nodename);
-	    extNode->status |= DONTKILL;
-	}
+	    resMissingTerm(RT_TERM + 1, layoutDev, extNode, nodename);
     }
     else
+    {
+	/* Each terminal is the one found with its own terminal types */
+
+	matched = FALSE;
+	for (i = RT_TERM; i < extDev->rs_nterms; i++)
+	{
+	    if (extDev->rs_terms[i] != extNode) continue;
+	    matched = TRUE;
+	    term = (i < layoutDev->rd_nterms) ? layoutDev->rd_terminals[i] :
+			(resNode *)NULL;
+	    if (term != NULL)
+		resFixUpTerm(newname, nodename, i, extDev, term,
+			&notdecremented);
+	    else
+		resMissingTerm(i, layoutDev, extNode, nodename);
+	}
+    }
+    if (!matched)
 	resNodeNum--;
 
     freeMagic(newname);
@@ -1876,7 +1963,7 @@ ResFixUpConnections(extDev, layoutDev, extNode, nodename)
 void
 ResFixDevName(line, type, device, layoutnode)
     char 	line[];
-    int		type;
+    int		type;		/* Terminal index (see RDev) */
     RDev	*device;
     resNode	*layoutnode;
 
@@ -1884,6 +1971,13 @@ ResFixDevName(line, type, device, layoutnode)
     HashEntry		*entry;
     ResExtNode		*node;
     devPtr		*tptr;
+
+    if ((type < 0) || (type >= device->rs_nterms) ||
+		(device->rs_terms[type] == NULL))
+    {
+	TxError("Bad Terminal Specifier\n");
+	return;
+    }
 
     if (layoutnode->rn_name != NULL)
     {
@@ -1901,28 +1995,8 @@ ResFixDevName(line, type, device, layoutnode)
     tptr->nextDev = node->devices;
     node->devices = tptr;
     tptr->terminal = type;
-    switch(type)
-    {
-     	case GATE:
-	    node->oldname = device->gate->name;
-	    device->gate = node;
-	    break;
-     	case SOURCE:
-	    node->oldname = device->source->name;
-	    device->source = node;
-	    break;
-     	case DRAIN:
-	    node->oldname = device->drain->name;
-	    device->drain = node;
-	    break;
-     	case SUBS:
-	    node->oldname = device->subs->name;
-	    device->subs = node;
-	    break;
-	default:
-	    TxError("Bad Terminal Specifier\n");
-	    break;
-    }
+    node->oldname = device->rs_terms[type]->name;
+    device->rs_terms[type] = node;
 }
 
 /*
@@ -2113,7 +2187,8 @@ devNameCmp(
  *	qsort() sorting function for gates.  See description in
  *	ResSortByGate() below.
  *
- *	Devices connected by source or drain come first, sorted by gate
+ *	Devices connected by a terminal other than the gate or substrate
+ *	(for example a FET's source or drain) come first, sorted by gate
  *	node and then by the node on the other side of the device, so that
  *	devices in parallel are next to each other.  Then come devices
  *	connected by substrate, and last those connected by gate.  Devices
@@ -2143,20 +2218,28 @@ devSortFunc(
     ResExtNode *other1, *other2;
     int rank1, rank2, cmp;
 
-    /* Source and drain first, then substrate, then gate */
+    /* Other terminals first, then substrate, then gate */
 
-    rank1 = (dev1->terminal == GATE) ? 2 : (dev1->terminal == SUBS) ? 1 : 0;
-    rank2 = (dev2->terminal == GATE) ? 2 : (dev2->terminal == SUBS) ? 1 : 0;
+    rank1 = (dev1->terminal == RT_GATE) ? 2 :
+		(dev1->terminal == RT_SUBS) ? 1 : 0;
+    rank2 = (dev2->terminal == RT_GATE) ? 2 :
+		(dev2->terminal == RT_SUBS) ? 1 : 0;
     if (rank1 != rank2) return rank1 - rank2;
 
     if (rank1 == 0)
     {
-	if ((cmp = devNameCmp(rd1->gate, rd2->gate)) != 0) return cmp;
+	cmp = devNameCmp(rd1->rs_terms[RT_GATE], rd2->rs_terms[RT_GATE]);
+	if (cmp != 0) return cmp;
 
-	/* Compare the node on the other side of the device */
+	/* Compare the node on the other side of the device (for a
+	 * device with more than two terminals besides the gate, the
+	 * first terminal, or the second if this is the first).
+	 */
 
-	other1 = (dev1->terminal == SOURCE) ? rd1->drain : rd1->source;
-	other2 = (dev2->terminal == SOURCE) ? rd2->drain : rd2->source;
+	other1 = resRDevTerm(rd1, (dev1->terminal == RT_TERM) ?
+		RT_TERM + 1 : RT_TERM);
+	other2 = resRDevTerm(rd2, (dev2->terminal == RT_TERM) ?
+		RT_TERM + 1 : RT_TERM);
 	if ((cmp = devNameCmp(other1, other2)) != 0) return cmp;
     }
 
@@ -2172,8 +2255,9 @@ devSortFunc(
 /*
  *-------------------------------------------------------------------------
  *
- *  ResSortByGate -- sorts device pointers whose terminal field is either
- *	drain or source by gate node name, then by drain (source) name.
+ *  ResSortByGate -- sorts device pointers whose terminal field is a
+ *	terminal other than the gate or substrate by gate node name, then
+ *	by the name of the node on the other side of the device.
  *	This places devices with identical connections next to one
  *	another.  See devSortFunc().
  *
@@ -2525,7 +2609,7 @@ void ResInfoInit(resInfo *Info)
     Info->breakList = (Breakpoint *)NULL;
     Info->portList = (resPort *)NULL;
     Info->ri_status = FALSE;
-    Info->sourceEdge = 0;
+    Info->termEdge = 0;
 }
 
 /*

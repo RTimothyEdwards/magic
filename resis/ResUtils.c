@@ -123,8 +123,8 @@ resMultiPlaneTerm(
     resInfo *Info;
     
     Info = resAddField(tile);
-    Info->ri_status |= RES_TILE_SD;
-    rinfo2->sourceEdge |= OTHERPLANE;
+    Info->ri_status |= RES_TILE_TERM;
+    rinfo2->termEdge |= OTHERPLANE;
     return 0;
 }
 
@@ -189,7 +189,7 @@ ResEach(tile, dinfo, pNum, arg)
  * Called from ResAddDevPlumbing().  When a tile has been found adjacent to
  * a device tile that is a terminal type, walk through all of the tiles
  * belonging to the terminal and mark them all with resInfo structures
- * and set a status of RES_TILE_SD.
+ * and set a status of RES_TILE_TERM.
  *
  * Results: None.
  *
@@ -202,25 +202,25 @@ void
 ResAddTerminalPlumbing(
     Tile 	*tile,
     ExtDevice	*devptr,
-    int 	sourceTerm)
+    int 	firstTerm)
 {
-    static Stack	*resSDStack = NULL;
+    static Stack	*resTermStack = NULL;
     Tile *tp1, *tp2;
     TileType t1;
 
-    if (resSDStack == NULL)
-     	resSDStack = StackNew(64);
+    if (resTermStack == NULL)
+     	resTermStack = StackNew(64);
 
-    STACKPUSH(PTR2CD(tile), resSDStack);
+    STACKPUSH(PTR2CD(tile), resTermStack);
 
-    while (!StackEmpty(resSDStack))
+    while (!StackEmpty(resTermStack))
     {
-	/* Find and mark all tiles belonging to the same source */
+	/* Find and mark all tiles belonging to the same terminal */
 
-       	tp1 = (Tile *) STACKPOP(resSDStack);
+       	tp1 = (Tile *) STACKPOP(resTermStack);
 	if (IsSplit(tp1))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp1)))
+	    if (resIsTermType(devptr, firstTerm, TiGetRightType(tp1)))
 		t1 = SplitRightType(tp1);
 	    else
 		t1 = SplitLeftType(tp1);
@@ -231,13 +231,13 @@ ResAddTerminalPlumbing(
 	/* Top */
 	for (tp2 = RT(tp1); RIGHT(tp2) > LEFT(tp1); tp2 = BL(tp2))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
+	    if (resIsTermType(devptr, firstTerm, TiGetBottomType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
-		if ((re->ri_status & RES_TILE_SD) == 0)
+		if ((re->ri_status & RES_TILE_TERM) == 0)
 		{
-		    re->ri_status |= RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re->ri_status |= RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -245,13 +245,13 @@ ResAddTerminalPlumbing(
 	/* Bottom */
 	for (tp2 = LB(tp1); LEFT(tp2) < RIGHT(tp1); tp2 = TR(tp2))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
+	    if (resIsTermType(devptr, firstTerm, TiGetTopType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
-		if ((re->ri_status & RES_TILE_SD) == 0)
+		if ((re->ri_status & RES_TILE_TERM) == 0)
 		{
-		    re->ri_status |= RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re->ri_status |= RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -259,13 +259,13 @@ ResAddTerminalPlumbing(
 	/* Right */
 	for (tp2 = TR(tp1); TOP(tp2) > BOTTOM(tp1); tp2 = LB(tp2))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
+	    if (resIsTermType(devptr, firstTerm, TiGetLeftType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
-		if ((re->ri_status & RES_TILE_SD) == 0)
+		if ((re->ri_status & RES_TILE_TERM) == 0)
 		{
-		    re->ri_status |= RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re->ri_status |= RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -273,13 +273,13 @@ ResAddTerminalPlumbing(
 	/* Left */
 	for (tp2 = BL(tp1); BOTTOM(tp2) < TOP(tp1); tp2 = RT(tp2))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
+	    if (resIsTermType(devptr, firstTerm, TiGetRightType(tp2)))
 	    {
 	        resInfo *re = resAddField(tp2);
-		if ((re->ri_status & RES_TILE_SD) == 0)
+		if ((re->ri_status & RES_TILE_TERM) == 0)
 		{
-		    re->ri_status |= RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re->ri_status |= RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -291,7 +291,7 @@ ResAddTerminalPlumbing(
  *
  * ResUnmarkTerminal --
  *
- * After adding structures to all tiles of a device, remove the RES_TILE_SD
+ * After adding structures to all tiles of a device, remove the RES_TILE_TERM
  * status from all tiles.
  *
  * Results: None
@@ -305,27 +305,27 @@ void
 ResUnmarkTerminal(
     Tile 	*tile,
     ExtDevice	*devptr,
-    int		sourceTerm)
+    int		firstTerm)
 {
-    static Stack	*resSDStack = NULL;
+    static Stack	*resTermStack = NULL;
     resInfo *re, *re2;
     Tile *tp1, *tp2;
     TileType t1;
 
-    if (resSDStack == NULL)
-     	resSDStack = StackNew(64);
+    if (resTermStack == NULL)
+     	resTermStack = StackNew(64);
 
     re = (resInfo *)TiGetClientPTR(tile);
 
-    STACKPUSH(PTR2CD(tile), resSDStack);
-    re->ri_status &= ~RES_TILE_SD;
+    STACKPUSH(PTR2CD(tile), resTermStack);
+    re->ri_status &= ~RES_TILE_TERM;
 
-    while (!StackEmpty(resSDStack))
+    while (!StackEmpty(resTermStack))
     {
-        tp1 = (Tile *) STACKPOP(resSDStack);
+        tp1 = (Tile *) STACKPOP(resTermStack);
 	if (IsSplit(tp1))
 	{
-	    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp1)))
+	    if (resIsTermType(devptr, firstTerm, TiGetRightType(tp1)))
 		t1 = SplitRightType(tp1);
 	    else
 		t1 = SplitLeftType(tp1);
@@ -337,12 +337,13 @@ ResUnmarkTerminal(
 	for (tp2 = RT(tp1); RIGHT(tp2) > LEFT(tp1); tp2 = BL(tp2))
 	{
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
-	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
+	    if ((re2 != (resInfo *)CLIENTDEFAULT) &&
+			(re2->ri_status & RES_TILE_TERM))
 	    {
-	        if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
+	        if (resIsTermType(devptr, firstTerm, TiGetBottomType(tp2)))
 		{
-		    re2->ri_status &= ~RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re2->ri_status &= ~RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -351,12 +352,13 @@ ResUnmarkTerminal(
 	for (tp2 = LB(tp1); LEFT(tp2) < RIGHT(tp1); tp2 = TR(tp2))
 	{
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
-	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
+	    if ((re2 != (resInfo *)CLIENTDEFAULT) &&
+			(re2->ri_status & RES_TILE_TERM))
 	    {
-	        if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
+	        if (resIsTermType(devptr, firstTerm, TiGetTopType(tp2)))
 		{
-		    re2->ri_status &= ~RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re2->ri_status &= ~RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -365,12 +367,13 @@ ResUnmarkTerminal(
 	for (tp2 = TR(tp1); TOP(tp2) > BOTTOM(tp1); tp2 = LB(tp2))
 	{
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
-	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
+	    if ((re2 != (resInfo *)CLIENTDEFAULT) &&
+			(re2->ri_status & RES_TILE_TERM))
 	    {
-	        if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
+	        if (resIsTermType(devptr, firstTerm, TiGetLeftType(tp2)))
 		{
-		    re2->ri_status &= ~RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re2->ri_status &= ~RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -379,12 +382,13 @@ ResUnmarkTerminal(
 	for (tp2 = BL(tp1); BOTTOM(tp2) < TOP(tp1); tp2 = RT(tp2))
 	{
 	    re2 = (resInfo *) TiGetClientPTR(tp2);
-	    if ((re2 != (resInfo *)CLIENTDEFAULT) && (re2->ri_status & RES_TILE_SD))
+	    if ((re2 != (resInfo *)CLIENTDEFAULT) &&
+			(re2->ri_status & RES_TILE_TERM))
 	    {
-	        if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
+	        if (resIsTermType(devptr, firstTerm, TiGetRightType(tp2)))
 		{
-		    re2->ri_status &= ~RES_TILE_SD;
-            	    STACKPUSH(PTR2CD(tp2), resSDStack);
+		    re2->ri_status &= ~RES_TILE_TERM;
+            	    STACKPUSH(PTR2CD(tp2), resTermStack);
 		}
 	    }
 	}
@@ -421,6 +425,38 @@ ResAddPlumbing(
 /*
  *-------------------------------------------------------------------------
  *
+ * ResDevSwappable --
+ *
+ *	Determine if the two terminals of a device (other than the gate
+ *	and substrate) may be swapped:  the device has exactly two such
+ *	terminals, and they have the same types (a symmetric FET's source
+ *	and drain).  The second terminal of a symmetric device is declared
+ *	with no types of its own, so when such a device is found in the
+ *	layout both terminals are found as the first terminal.
+ *
+ * Results:
+ *	TRUE if the terminals may be swapped, FALSE otherwise.
+ *
+ * Side effects:
+ *	None.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+bool
+ResDevSwappable(
+    ExtDevice *devptr)
+{
+    if ((devptr == NULL) || (devptr->exts_deviceSDCount != 2))
+	return FALSE;
+    return (TTMaskIsZero(&devptr->exts_deviceSDTypes[1]) ||
+		TTMaskEqual(&devptr->exts_deviceSDTypes[0],
+		&devptr->exts_deviceSDTypes[1]));
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * ResAddDevPlumbing --
  *
  * Each tile has a resInfo structure associated with it to keep track of
@@ -443,7 +479,7 @@ ResAddDevPlumbing(
 {
     resInfo		*Info, *rinfo2;
     static Stack	*resDevStack = NULL;
-    Tile 		*tile, *tp1, *tp2, *sourceTile = NULL;
+    Tile 		*tile, *tp1, *tp2, *firstTile = NULL;
     TileType		ttype, loctype, t1;
     TileTypeBitMask	locDevSubsMask;
     int			i, pNum, nterms;
@@ -451,7 +487,7 @@ ResAddDevPlumbing(
     Rect		r;
     resDevice		*resDev;
     ExtDevice		*devptr;
-    int			srcidx, sourceTerm = -1;
+    int			termidx, firstTerm = -1;
 
     if (resDevStack == NULL)
      	resDevStack = StackNew(64);
@@ -497,6 +533,7 @@ ResAddDevPlumbing(
     for (i = 0; i != nterms; i++) resDev->rd_terminals[i] = (resNode *) NULL;
 
     resDev->rd_tile = tile;
+    resDev->rd_devptr = devptr;
     resDev->rd_inside.r_ll.p_x = LEFT(tile);
     resDev->rd_inside.r_ll.p_y = BOTTOM(tile);
     resDev->rd_inside.r_ur.p_x = RIGHT(tile);
@@ -564,33 +601,33 @@ ResAddDevPlumbing(
 	    }
 	    else
 	    {
-		if (sourceTerm < 0)
+		if (firstTerm < 0)
 		{
-		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
+		    for (termidx = 0; termidx < (nterms - 2); termidx++)
 		    {
-			if (resIsTermType(devptr, srcidx, TiGetBottomType(tp2)))
+			if (resIsTermType(devptr, termidx, TiGetBottomType(tp2)))
 			{
-			    sourceTile = tp2;
-			    sourceTerm = srcidx;
-			    ResAddTerminalPlumbing(tp2, devptr, srcidx);
+			    firstTile = tp2;
+			    firstTerm = termidx;
+			    ResAddTerminalPlumbing(tp2, devptr, termidx);
 			    break;
 			}
 		    }
 		}
-		if (sourceTerm >= 0)
+		if (firstTerm >= 0)
 		{
-		    if (resIsTermType(devptr, sourceTerm, TiGetBottomType(tp2)))
+		    if (resIsTermType(devptr, firstTerm, TiGetBottomType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
 			 */
 			if ((TiGetClient(tp2) == CLIENTDEFAULT) &&
-				(sourceTerm == nterms - 3))
-			    ResAddTerminalPlumbing(tp2, devptr, sourceTerm);
+				(firstTerm == nterms - 3))
+			    ResAddTerminalPlumbing(tp2, devptr, firstTerm);
 
 			Info = resAddField(tp2);
-			if (Info->ri_status & RES_TILE_SD)
-			    re0->sourceEdge |= TOPEDGE;
+			if (Info->ri_status & RES_TILE_TERM)
+			    re0->termEdge |= TOPEDGE;
 		    }
 		}
 	    }
@@ -620,33 +657,33 @@ ResAddDevPlumbing(
 	    }
 	    else
 	    {
-		if (sourceTerm < 0)
+		if (firstTerm < 0)
 		{
-		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
+		    for (termidx = 0; termidx < (nterms - 2); termidx++)
 		    {
-			if (resIsTermType(devptr, srcidx, TiGetTopType(tp2)))
+			if (resIsTermType(devptr, termidx, TiGetTopType(tp2)))
 			{
-			    sourceTile = tp2;
-			    sourceTerm = srcidx;
-			    ResAddTerminalPlumbing(tp2, devptr, srcidx);
+			    firstTile = tp2;
+			    firstTerm = termidx;
+			    ResAddTerminalPlumbing(tp2, devptr, termidx);
 			    break;
 			}
 		    }
 		}
-		if (sourceTerm >= 0)
+		if (firstTerm >= 0)
 		{
-		    if (resIsTermType(devptr, sourceTerm, TiGetTopType(tp2)))
+		    if (resIsTermType(devptr, firstTerm, TiGetTopType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
 			 */
 			if ((TiGetClient(tp2) == CLIENTDEFAULT) &&
-				(sourceTerm == nterms - 3))
-			    ResAddTerminalPlumbing(tp2, devptr, sourceTerm);
+				(firstTerm == nterms - 3))
+			    ResAddTerminalPlumbing(tp2, devptr, firstTerm);
 
 			Info = resAddField(tp2);
-			if (Info->ri_status & RES_TILE_SD)
-			    re0->sourceEdge |= BOTTOMEDGE;
+			if (Info->ri_status & RES_TILE_TERM)
+			    re0->termEdge |= BOTTOMEDGE;
 		    }
 		}
 	    }
@@ -676,33 +713,33 @@ ResAddDevPlumbing(
 	    }
 	    else
 	    {
-		if (sourceTerm < 0)
+		if (firstTerm < 0)
 		{
-		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
+		    for (termidx = 0; termidx < (nterms - 2); termidx++)
 		    {
-			if (resIsTermType(devptr, srcidx, TiGetLeftType(tp2)))
+			if (resIsTermType(devptr, termidx, TiGetLeftType(tp2)))
 			{
-			    sourceTile = tp2;
-			    sourceTerm = srcidx;
-			    ResAddTerminalPlumbing(tp2, devptr, srcidx);
+			    firstTile = tp2;
+			    firstTerm = termidx;
+			    ResAddTerminalPlumbing(tp2, devptr, termidx);
 			    break;
 			}
 		    }
 		}
-		if (sourceTerm >= 0)
+		if (firstTerm >= 0)
 		{
-		    if (resIsTermType(devptr, sourceTerm, TiGetLeftType(tp2)))
+		    if (resIsTermType(devptr, firstTerm, TiGetLeftType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
 			 */
 			if ((TiGetClient(tp2) == CLIENTDEFAULT) &&
-				(sourceTerm == nterms - 3))
-			    ResAddTerminalPlumbing(tp2, devptr, sourceTerm);
+				(firstTerm == nterms - 3))
+			    ResAddTerminalPlumbing(tp2, devptr, firstTerm);
 
 			Info = resAddField(tp2);
-			if (Info->ri_status & RES_TILE_SD)
-			    re0->sourceEdge |= RIGHTEDGE;
+			if (Info->ri_status & RES_TILE_TERM)
+			    re0->termEdge |= RIGHTEDGE;
 		    }
 		}
 	    }
@@ -732,33 +769,33 @@ ResAddDevPlumbing(
 	    }
 	    else
 	    {
-		if (sourceTerm < 0)
+		if (firstTerm < 0)
 		{
-		    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
+		    for (termidx = 0; termidx < (nterms - 2); termidx++)
 		    {
-			if (resIsTermType(devptr, srcidx, TiGetRightType(tp2)))
+			if (resIsTermType(devptr, termidx, TiGetRightType(tp2)))
 			{
-			    sourceTile = tp2;
-			    sourceTerm = srcidx;
-			    ResAddTerminalPlumbing(tp2, devptr, srcidx);
+			    firstTile = tp2;
+			    firstTerm = termidx;
+			    ResAddTerminalPlumbing(tp2, devptr, termidx);
 			    break;
 			}
 		    }
 		}
-		if (sourceTerm >= 0)
+		if (firstTerm >= 0)
 		{
-		    if (resIsTermType(devptr, sourceTerm, TiGetRightType(tp2)))
+		    if (resIsTermType(devptr, firstTerm, TiGetRightType(tp2)))
 		    {
 			/* If # terminals found > nterms then assume that they
 			 * are connected, for example through a well or substrate.
 			 */
 			if ((TiGetClient(tp2) == CLIENTDEFAULT) &&
-				(sourceTerm == nterms - 3))
-			    ResAddTerminalPlumbing(tp2, devptr, sourceTerm);
+				(firstTerm == nterms - 3))
+			    ResAddTerminalPlumbing(tp2, devptr, firstTerm);
 
 			Info = resAddField(tp2);
-			if (Info->ri_status & RES_TILE_SD)
-			    re0->sourceEdge |= LEFTEDGE;
+			if (Info->ri_status & RES_TILE_TERM)
+			    re0->termEdge |= LEFTEDGE;
 		    }
 		}
 	    }
@@ -768,16 +805,16 @@ ResAddDevPlumbing(
     TiToRect(tile, &r);
 
     /* Check other planes for terminals */
-    if (sourceTile == NULL)
+    if (firstTile == NULL)
     {
 	for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
 	{
-	    for (srcidx = 0; srcidx < (nterms - 2); srcidx++)
+	    for (termidx = 0; termidx < (nterms - 2); termidx++)
 	    {
 		TileTypeBitMask termMask;
 
 		/* Space is never a terminal (see resIsTermType()) */
-		termMask = devptr->exts_deviceSDTypes[srcidx];
+		termMask = devptr->exts_deviceSDTypes[termidx];
 		TTMaskClearType(&termMask, TT_SPACE);
 		if (TTMaskIntersect(&DBPlaneTypes[pNum], &termMask))
 		    DBSrPaintArea((Tile *)NULL,
@@ -803,8 +840,8 @@ ResAddDevPlumbing(
 			    resSubstrateTerm, (ClientData)NULL);
     }
 
-    if (sourceTile)
-	ResUnmarkTerminal(sourceTile, devptr, sourceTerm);
+    if (firstTile)
+	ResUnmarkTerminal(firstTile, devptr, firstTerm);
 }
 
 /*

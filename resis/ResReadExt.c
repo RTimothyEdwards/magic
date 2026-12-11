@@ -106,7 +106,7 @@ static char rcsid[] __attribute__ ((unused)) = "$Header: /usr/cvsroot/magic-8.0/
 
 ResExtNode	*ResOriginalNodes;	/*Linked List of Nodes 	*/
 ResCap		*ResCapList = NULL;	/* Coupling capacitors	*/
-char		RDEV_NOATTR[1] = {'0'};
+char		RDEV_NOATTR[] = "0";
 ResFixPoint	*ResFixList;
 
 /*
@@ -740,9 +740,9 @@ ResReadPort(int argc,
  * ResNodeAddDevice --
  *
  *	Given a device and a node which connects to one of its terminals,
- *	add the device to the node's device list.  Device type is one
- *	of the indexes defined by GATE, SOURCE, or DRAIN (to do: generalize
- *	this).
+ *	add the device to the node's device list.  "termtype" is the
+ *	index of the terminal in the device's rs_terms array (RT_GATE,
+ *	RT_SUBS, or RT_TERM + n for terminal n).
  *
  * Results:
  *	None.
@@ -771,6 +771,43 @@ ResNodeAddDevice(ResExtNode *node,
 /*
  *-------------------------------------------------------------------------
  *
+ * resRDevInitTerms --
+ *
+ *	Allocate the terminal node and attribute arrays of a device read
+ *	from the .ext file, with room for "nterms" entries (the gate, the
+ *	substrate, and nterms - 2 other terminals;  see RDev in resis.h).
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Allocates memory for device->rs_terms and device->rs_attrs, sets
+ *	all terminals to NULL and all attributes to RDEV_NOATTR.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static void
+resRDevInitTerms(
+    RDev *device,
+    int nterms)
+{
+    int i;
+
+    device->rs_nterms = nterms;
+    device->rs_terms = (ResExtNode **)mallocMagic(nterms *
+		sizeof(ResExtNode *));
+    device->rs_attrs = (char **)mallocMagic(nterms * sizeof(char *));
+    for (i = 0; i < nterms; i++)
+    {
+	device->rs_terms[i] = (ResExtNode *)NULL;
+	device->rs_attrs[i] = RDEV_NOATTR;
+    }
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  *  ResReadDevice--
  *
  *	Process a "device" line from a ext file.
@@ -787,7 +824,7 @@ ResReadDevice(int argc,
     char *argv[])
 {
     RDev	*device;
-    int		rvalue, i, j, k, w, l, n;
+    int		rvalue, i, j, k, w, l, n, hassubs;
     ExtDevice	*devptr;
     TileType	ttype;
     HashEntry	*entry;
@@ -811,14 +848,7 @@ ResReadDevice(int argc,
     device->location.p_x = atoi(argv[DEV_X]);
     device->location.p_y = atoi(argv[DEV_Y]);
 
-    device->rs_gattr = RDEV_NOATTR;
-    device->rs_sattr = RDEV_NOATTR;
-    device->rs_dattr = RDEV_NOATTR;
     device->rs_devptr = devptr;
-
-    device->source = (ResExtNode *)NULL;
-    device->drain = (ResExtNode *)NULL;
-    device->subs = (ResExtNode *)NULL;
 
     /* Find the end of parameter arguments */
     for (i = DEV_Y; i < argc; i++)
@@ -828,18 +858,6 @@ ResReadDevice(int argc,
 	    if (!StrIsInt(argv[i]))
 		break;
     }
-    if (i == argc)
-    {
-	TxError("Bad device %s:  Too few arguments in .ext file\n",
-		argv[DEV_NAME]);
-	return 1;
-    }
-
-    /* Find and record the device terminal nodes */
-    /* Note that this only records up to two terminals matching FET
-     * source and drain;  it needs to be expanded to include an
-     * arbitrary number of terminals.
-     */
 
     /* See code in extflat/EFbuild.c:  Devices do not necessarily
      * declare a substrate terminal.  This can be determined by
@@ -850,49 +868,51 @@ ResReadDevice(int argc,
      * be simpler if all devices just put "None" in this position.
      */
     n = argc - i;
-    if ((n % 3) == 1)
+    hassubs = ((n % 3) == 1) ? 1 : 0;
+
+    /* Number of terminals including the gate */
+    k = (n - hassubs) / 3;
+    if (k < 1)
+    {
+	TxError("Bad device %s:  Too few arguments in .ext file\n",
+		argv[DEV_NAME]);
+	freeMagic((char *)device);
+	return 1;
+    }
+
+    /* Find and record the device terminal nodes:  the gate, the
+     * substrate, and all other terminals, in the order given.
+     */
+    resRDevInitTerms(device, k + 1);
+
+    if (hassubs)
     {
 	/* Device has a substrate argument or a numerical value */
 
 	if (strcmp(argv[i], "None") && (!StrIsNumeric(argv[i])))
 	{
 	    entry = HashFind(&ResNodeTable, argv[i]);
-	    device->subs = (ResExtNode *)HashGetValue(entry);
-	    ResNodeAddDevice(device->subs, device, SUBS);
+	    device->rs_terms[RT_SUBS] = (ResExtNode *)HashGetValue(entry);
+	    ResNodeAddDevice(device->rs_terms[RT_SUBS], device, RT_SUBS);
 	}
 	i++;
     }
     entry = HashFind(&ResNodeTable, argv[i]);
-    device->gate = (ResExtNode *)HashGetValue(entry);
-    device->rs_gattr = StrDup((char **)NULL, argv[i + 2]);
+    device->rs_terms[RT_GATE] = (ResExtNode *)HashGetValue(entry);
+    device->rs_attrs[RT_GATE] = StrDup((char **)NULL, argv[i + 2]);
     l = atoi(argv[i + 1]);
     w = 0;
-    ResNodeAddDevice(device->gate, device, GATE);
+    ResNodeAddDevice(device->rs_terms[RT_GATE], device, RT_GATE);
     i += 3;
-    
-    if (i < argc - 2)
-    {
-	entry = HashFind(&ResNodeTable, argv[i]);
-	device->source = (ResExtNode *)HashGetValue(entry);
-	device->rs_sattr = StrDup((char **)NULL, argv[i + 2]);
-	w = atoi(argv[i + 1]);
-	ResNodeAddDevice(device->source, device, SOURCE);
-	i += 3;
-    }
 
-    if (i < argc - 2)
+    for (j = RT_TERM; j < device->rs_nterms; j++)
     {
 	entry = HashFind(&ResNodeTable, argv[i]);
-	device->drain = (ResExtNode *)HashGetValue(entry);
-	device->rs_dattr = StrDup((char **)NULL, argv[i + 2]);
+	device->rs_terms[j] = (ResExtNode *)HashGetValue(entry);
+	device->rs_attrs[j] = StrDup((char **)NULL, argv[i + 2]);
 	w = MAX(w, atoi(argv[i + 1]));
-	ResNodeAddDevice(device->drain, device, DRAIN);
+	ResNodeAddDevice(device->rs_terms[j], device, j);
 	i += 3;
-    }
-    if (i < argc - 2)
-    {
-	TxError("Warning:  Device %s has more than 4 ports (not handled).\n", 
-		argv[DEV_NAME]);
     }
 
     /* Resistor models need not have unique names:  ideal resistors on
@@ -906,7 +926,7 @@ ResReadDevice(int argc,
     if ((devptr != NULL) && ((devptr->exts_deviceClass == DEV_RES) ||
 	    (devptr->exts_deviceClass == DEV_RSUBCKT)))
     {
-	TileType bodytype = device->gate->type;
+	TileType bodytype = device->rs_terms[RT_GATE]->type;
 	ExtDevice *bodydev;
 
 	if ((bodytype >= TT_TECHDEPBASE) && (bodytype < DBNumTypes))
@@ -971,31 +991,30 @@ ResReadFET(int argc,
     device->location.p_x = atoi(argv[FET_X]);
     device->location.p_y = atoi(argv[FET_Y]);
 
-    device->rs_gattr = RDEV_NOATTR;
-    device->rs_sattr = RDEV_NOATTR;
-    device->rs_dattr = RDEV_NOATTR;
     device->rs_devptr = devptr;
 
     /* Find and record the FET terminal nodes */
 
+    resRDevInitTerms(device, 4);
+
     entry = HashFind(&ResNodeTable, argv[FET_GATE]);
-    device->gate = (ResExtNode *)HashGetValue(entry);
+    device->rs_terms[RT_GATE] = (ResExtNode *)HashGetValue(entry);
     
     entry = HashFind(&ResNodeTable, argv[FET_SOURCE]);
-    device->source = (ResExtNode *)HashGetValue(entry);
+    device->rs_terms[RT_TERM] = (ResExtNode *)HashGetValue(entry);
 
     entry = HashFind(&ResNodeTable, argv[FET_DRAIN]);
-    device->drain = (ResExtNode *)HashGetValue(entry);
+    device->rs_terms[RT_TERM + 1] = (ResExtNode *)HashGetValue(entry);
 
     entry = HashFind(&ResNodeTable, argv[FET_SUBS]);
-    device->subs = (ResExtNode *)HashGetValue(entry);
+    device->rs_terms[RT_SUBS] = (ResExtNode *)HashGetValue(entry);
 
     device->rs_ttype = extGetDevType(devptr->exts_deviceName);
 
     /* Copy attributes verbatim */
-    device->rs_gattr = StrDup((char **)NULL, argv[FET_GATE_ATTR]);
-    device->rs_sattr = StrDup((char **)NULL, argv[FET_SOURCE_ATTR]);
-    device->rs_dattr = StrDup((char **)NULL, argv[FET_DRAIN_ATTR]);
+    device->rs_attrs[RT_GATE] = StrDup((char **)NULL, argv[FET_GATE_ATTR]);
+    device->rs_attrs[RT_TERM] = StrDup((char **)NULL, argv[FET_SOURCE_ATTR]);
+    device->rs_attrs[RT_TERM + 1] = StrDup((char **)NULL, argv[FET_DRAIN_ATTR]);
 
     l = atoi(argv[FET_GATE_ATTR - 1]);
     w = atoi(argv[FET_SOURCE_ATTR - 1]);

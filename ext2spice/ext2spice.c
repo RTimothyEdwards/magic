@@ -3027,9 +3027,9 @@ spcdevVisit(
 	    /* The following only applies to DEV_SUBCKT and DEV_VERILOGA, which	*/
 	    /* may define as many terminal types as they want.			*/
 
-	    for (i = 4; i < dev->dev_nterm; i++)
+	    for (i = 3; i < dev->dev_nterm; i++)
 	    {
-		drain = &dev->dev_terms[i - 1];
+		drain = &dev->dev_terms[i];
 		spcdevOutNode(hierName, drain->dterm_node->efnode_name->efnn_hier,
 			name, esSpiceF);
 	    }

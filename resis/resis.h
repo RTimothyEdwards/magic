@@ -62,24 +62,23 @@ typedef struct resdevterm
      int		 rdt_term;	/* terminal number, or -1 for substrate */
 } resDevTerm;
 
-/* Definitions for old FET-style MOSFET devices.  Actual devices may have
- * any number of terminals.  "GATE" is the identifying type;  "SUBS" is
- * the substrate/well connection (if it exists), and the other terminals
- * make up the remaining entries.  Memory will be allocated for the
- * substrate whether or not one is defined for the device.  If the device
- * does not define a substrate connection, then this entry will remain
- * NULL.
+/* Indexes of device terminals.  Devices may have any number of
+ * terminals.  The "gate" is the device's identifying type (for a FET,
+ * the gate;  for a resistor, the resistor body);  "subs" is the
+ * substrate/well connection (if it exists), and the other terminals
+ * make up the remaining entries, terminal n (from 0) at RT_TERM + n,
+ * in the order of the device's terminal types in the extract section
+ * of the technology file.  Memory will be allocated for the substrate
+ * whether or not one is defined for the device.  If the device does not
+ * define a substrate connection, then this entry will remain NULL.
  */
 
 #define RT_GATE		0
 #define RT_SUBS		1
-#define RT_SOURCE	2
-#define RT_DRAIN	3
+#define RT_TERM		2
 
-#define rd_fet_gate	rd_terminals[RT_GATE]
-#define rd_fet_subs	rd_terminals[RT_SUBS]
-#define rd_fet_source	rd_terminals[RT_SOURCE]
-#define rd_fet_drain	rd_terminals[RT_DRAIN]
+#define rd_gate	rd_terminals[RT_GATE]
+#define rd_subs	rd_terminals[RT_SUBS]
 
 typedef struct device
 {
@@ -96,6 +95,7 @@ typedef struct device
      int		rd_devtype;	/* tiletype of device.		*/
      Rect		rd_inside;	/* 1x1 rectangle inside device  */
      Tile	       *rd_tile;	/* pointer to a tile in device	*/
+     ExtDevice	       *rd_devptr;	/* device extraction record	*/
 } resDevice;
 
 /*
@@ -256,9 +256,9 @@ typedef struct resinfo
      resPort		*portList;	/* ports connected to this tile */
      ResJunction	*junctionList;	/* junctions inside the tile	*/
      Breakpoint		*breakList;	/* breakpoints inside the tile	*/
-     int		sourceEdge;	/* used in device tiles to keep
-     					 * track of which diffusion edges
-					 * are a transistor's source
+     int		termEdge;	/* used in device tiles to keep
+     					 * track of which edges touch the
+					 * first terminal region found
 					 */
      int		ri_status;	/* status of tile processing  */
 } resInfo;
@@ -339,18 +339,19 @@ typedef struct rdev
      resDevice		*layout;	/* pointer to resDevice that	  */
      					/* corresponds to RDev		  */
      int		status;
-     struct resextnode	*gate;		/* Terminals of transistor.	  */
-     struct resextnode	*source;
-     struct resextnode	*drain;
-     struct resextnode	*subs;		/* Used with subcircuit type only */
+     struct resextnode	**rs_terms;	/* Terminal nodes, indexed like	  */
+					/* rd_terminals of resDevice:	  */
+					/* RT_GATE, RT_SUBS, then	  */
+					/* RT_TERM + n for terminal n.  */
+					/* NULL if not present.		  */
+     char		**rs_attrs;	/* Terminal attributes, same	  */
+					/* indexes (RT_SUBS is unused).	  */
+     int		rs_nterms;	/* Size of rs_terms and rs_attrs  */
      Point		location;	/* Location of lower left point	  */
      					/* of the device.		  */
      TileType		rs_ttype;	/* tile type for device		  */
      float		rs_wl;		/* device W/L, if relevant	  */
      ExtDevice		*rs_devptr;	/* device extraction record	  */
-     char               *rs_gattr;      /* Gate attributes, if any        */
-     char               *rs_sattr;
-     char               *rs_dattr;
 } RDev;
 
 /* A part of a net that has the same name as another part of the net
@@ -417,7 +418,8 @@ typedef struct devptr
      struct devptr	*nextDev;
      struct rdev	*thisDev;
      int		terminal;	/* which terminal of device    */
-					/* is connected to node.       */
+					/* is connected to node (index */
+					/* into rs_terms of RDev).     */
 } devPtr;
 
 typedef struct resfixpoint    /* Keeps track of where voltage sources are */
@@ -484,7 +486,7 @@ typedef struct capval
 /* Flags for tiles ("ri_status" field) */
 
 #define RES_TILE_SUBS	0x01 /* A tile which is part of a substrate region.	*/
-#define RES_TILE_SD	0x02 /* A tile which is part of a source/drain region. 	*/
+#define RES_TILE_TERM	0x02 /* A tile which is part of a device terminal. */
 #define RES_TILE_DEV 	0x04 /* A tile which is actually a device		*/
 #define RES_TILE_DONE	0x08 /* Indicates whether tile has been processed	*/
 #define RES_TILE_MARK	0x10 /* A temporary marking flag 			*/
@@ -527,11 +529,6 @@ typedef struct capval
 #define BOTTOMEDGE	16
 #define OTHERPLANE	32
 
-#define	GATE		1
-#define	SOURCE		2
-#define	DRAIN		3
-#define	SUBS		4
-
 /* "rg_status" flag */
 
 #define DRIVEONLY	0x00001000
@@ -559,6 +556,7 @@ typedef struct capval
 /* Assorted Variables */
 
 extern RDev			*ResRDevList;
+extern char			RDEV_NOATTR[];
 extern int 			ResOptionsFlags;
 extern char			*ResCurrentNode;
 extern ResExtNode		*ResOriginalNodes;
@@ -566,7 +564,7 @@ extern ResCap			*ResCapList;
 
 extern CellUse 			*ResUse;
 extern CellDef 			*ResDef;
-extern TileTypeBitMask 		ResConnectWithSD[NT];
+extern TileTypeBitMask 		ResConnectWithTerm[NT];
 extern TileTypeBitMask		ResCopyMask[NT];
 extern resResistor 		*ResResList;
 extern resNode     		*ResNodeList;
@@ -645,6 +643,7 @@ extern void ResFixParallel();
 extern int  ResFracture();
 extern void ResMergeNodes();
 extern void ResNewTermDevice();
+extern bool ResDevSwappable(ExtDevice *devptr);
 extern void ResNewSubDevice();
 extern void ResPreProcessDevices();
 extern void ResFreeDevTiles();

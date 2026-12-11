@@ -381,6 +381,8 @@ ResMoveDevices(node1, node2)
 {
     tElement	*devptr, *oldptr;
     resDevice	*device;
+    bool	found;
+    int		i;
 
     devptr = node1->rn_te;
     while (devptr != NULL)
@@ -388,15 +390,20 @@ ResMoveDevices(node1, node2)
 	device = devptr->te_thist;
 	oldptr = devptr;
 	devptr = devptr->te_nextt;
-	if (device->rd_fet_gate == node1)
-   	    device->rd_fet_gate = node2;
-	else if (device->rd_fet_subs == node1)
-   	    device->rd_fet_subs = node2;
-	else if ((device->rd_nterms > 2) && (device->rd_fet_source == node1))
-	    device->rd_fet_source = node2;
-	else if ((device->rd_nterms > 3) && (device->rd_fet_drain == node1))
-  	    device->rd_fet_drain = node2;
-	else
+
+	/* Move every terminal of the device on node1 (more than one if
+	 * terminals are tied together).  A device listed more than once
+	 * on node1 may already have been moved to node2.
+	 */
+	found = FALSE;
+	for (i = 0; i < device->rd_nterms; i++)
+	{
+	    if (device->rd_terminals[i] == node1)
+		device->rd_terminals[i] = node2;
+	    if (device->rd_terminals[i] == node2)
+		found = TRUE;
+	}
+	if (!found)
 	    TxError("Missing Device connection in squish routines"
 			" at %d, %d\n", node1->rn_loc.p_x, node1->rn_loc.p_y);
 	oldptr->te_nextt = node2->rn_te;
@@ -1305,7 +1312,6 @@ ResCalculateChildCapacitance(me)
     resDevice	    *dev;
     float	    childcap;
     tElement	    *tptr;
-    int		    t;
     ExtDevice	    *devptr;
 
     if (me->rn_client != (ClientData) NULL) /* we have a loop */
@@ -1323,19 +1329,9 @@ ResCalculateChildCapacitance(me)
     for (tptr = me->rn_te; tptr != NULL; tptr = tptr->te_nextt)
     {
      	dev = tptr->te_thist;
-	/* Hack for non-Manhattan geometry.  Only one side of a split	*/
-	/* tile should correspond to a device type.			*/
-	if (IsSplit(dev->rd_tile))
+	if (dev->rd_gate == me)
 	{
-	    t = TiGetLeftType(dev->rd_tile);
-	    if (ExtCurStyle->exts_device[t] == NULL)
-		t = TiGetRightType(dev->rd_tile);
-	}
-	else
-	    t = TiGetType(dev->rd_tile);
-	if (dev->rd_fet_gate == me)
-	{
-	    devptr = ExtCurStyle->exts_device[t];
+	    devptr = dev->rd_devptr;
 	    myC->rc_Cdownstream += dev->rd_length * dev->rd_width *
 			devptr->exts_deviceGateCap +
 	       		(dev->rd_width + dev->rd_width) *
@@ -1637,6 +1633,7 @@ ResSetPathRes(ResisData *resisdata)
     HeapEntry	he;
     resNode	*node;
     static int	init = 1;
+    int		i;
 
     if (init)
     {
@@ -1668,7 +1665,22 @@ ResSetPathRes(ResisData *resisdata)
 			DBWPrintValue(resisdata->rg_devloc->p_y, (MagWindow *)NULL, FALSE));
 	    return;
 	}
-	ResNodeAtOrigin = res->rd_fet_source;
+	/* Start from the first terminal of the device (other than the
+	 * gate and substrate) that is on this net.
+	 */
+	for (i = RT_TERM; i < res->rd_nterms; i++)
+	    if ((ResNodeAtOrigin = res->rd_terminals[i]) != NULL)
+		break;
+	if (ResNodeAtOrigin == NULL)
+	{
+	    TxError("Error:  Device at location %s %s has no terminal "
+			"on the net\n",
+			DBWPrintValue(resisdata->rg_devloc->p_x,
+			(MagWindow *)NULL, TRUE),
+			DBWPrintValue(resisdata->rg_devloc->p_y,
+			(MagWindow *)NULL, FALSE));
+	    return;
+	}
 	ResNodeAtOrigin->rn_why = RES_NODE_ORIGIN;
 	ResNodeAtOrigin->rn_noderes = 0;
     }

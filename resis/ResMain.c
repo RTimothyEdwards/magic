@@ -26,7 +26,7 @@ static char rcsid[] __attribute__ ((unused)) = "$Header: /usr/cvsroot/magic-8.0/
 
 CellUse 		*ResUse = NULL;		/* Our use and def */
 CellDef 		*ResDef = NULL;
-TileTypeBitMask 	ResConnectWithSD[NT];	/* A mask that goes from  */
+TileTypeBitMask 	ResConnectWithTerm[NT];	/* A mask that goes from  */
 						/* SD's to devices.	  */
 TileTypeBitMask 	ResCopyMask[NT];	/* Indicates which tiles  */
 						/* are to be copied.      */
@@ -50,12 +50,12 @@ extern HashTable	ResNodeTable;
  *
  * ResInitializeConn--
  *
- *  Sets up mask by Source/Drain type of devices. This is
+ *  Sets up mask by terminal types of devices. This is
  *  exts_deviceSDtypes turned inside out.
  *
  *  Results: none
  *
- * Side Effects: Sets up ResConnectWithSD.
+ * Side Effects: Sets up ResConnectWithTerm.
  *
  *-------------------------------------------------------------------------
  */
@@ -82,15 +82,15 @@ ResInitializeConn()
 			if (TTMaskIsZero(&(devptr->exts_deviceSDTypes[i])))
 			    break;
 			if TTMaskHasType(&(devptr->exts_deviceSDTypes[i]), ttype)
-			    TTMaskSetType(&ResConnectWithSD[ttype], dev);
+			    TTMaskSetType(&ResConnectWithTerm[ttype], dev);
 		    }
 
 		    if TTMaskHasType(&(devptr->exts_deviceSubstrateTypes), ttype)
-			TTMaskSetType(&ResConnectWithSD[ttype], dev);
+			TTMaskSetType(&ResConnectWithTerm[ttype], dev);
 		}
 	    }
 	}
-	TTMaskSetMask(&ResConnectWithSD[dev], &DBConnectTbl[dev]);
+	TTMaskSetMask(&ResConnectWithTerm[dev], &DBConnectTbl[dev]);
     }
 }
 
@@ -1234,7 +1234,7 @@ resExpandDevFunc(tile, dinfo, cx)
 	DBNMPaintPlane(ResUse->cu_def->cd_planes[pNum], dinfo,
 		&area, DBStdPaintTbl(thisDev->type, pNum), (PaintUndoInfo *)NULL);
 
-	/* Add source/drain perimeter overlap to the device for this tile */
+	/* Add terminal perimeter overlap to the device for this tile */
 	ResCalcPerimOverlap(tp, thisDev);
 
 	/* Search boundary of the device tile for more tiles belonging  */
@@ -1654,7 +1654,7 @@ ResExtractNet(node, resisdata, cellname)
     ResContactList = (ResContactPoint *)ExtFindRegions(ResUse->cu_def,
 				     &(ResUse->cu_def->cd_bbox),
 				     &DBAllButSpaceAndDRCBits,
-				     ResConnectWithSD, ResFirst, ResEach);
+				     ResConnectWithTerm, ResFirst, ResEach);
     ExtResetTiles(ResUse->cu_def, CLIENTDEFAULT);
 
     /*
@@ -1860,9 +1860,10 @@ ResGetTileFunc(tile, dinfo, tpptr)
  * FindStartTile-- To start the extraction, we need to find the first driver.
  *	The .ext file gives us the location of a point in or near (within 1
  *	unit) of the device. FindStartTile looks for the device, then
- *	for adjoining diffusion. The diffusion tile is returned.
+ *	for an adjoining terminal of the device on the net, and returns
+ *	the terminal's tile.
  *
- * Results: returns source diffusion tile, if it exists. Otherwise, return
+ * Results: returns the terminal tile, if it exists.  Otherwise, return
  *	NULL.
  *
  * Side Effects:

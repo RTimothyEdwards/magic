@@ -40,7 +40,7 @@ static char rcsid[] __attribute__ ((unused)) = "$Header: /usr/cvsroot/magic-8.0/
  *	None
  *
  * Side Effects:
- *	Determines to which terminal (source or drain) node is connected.
+ *	Determines to which terminal of the device the node is connected.
  *	Makes new node if node hasn't already been created.  Allocates
  *	breakpoint in current tile for device.
  *
@@ -58,7 +58,7 @@ ResNewTermDevice(tile, tp, n, xj, yj, direction, PendingList)
     resNode	*resptr = NULL;
     resDevice	*resDev;
     tElement	*tcell;
-    int		newnode;
+    int		newnode, other;
     resInfo	*ri;
 
     newnode = FALSE;
@@ -73,13 +73,15 @@ ResNewTermDevice(tile, tp, n, xj, yj, direction, PendingList)
     resDev = ri->deviceList;
     if (resDev == NULL) return;			/* Shouldn't happen? */
 
-    /* Set the terminal indicated (source or drain).  If the terminal
-     * indicated is already set, then create a new breakpoint on the
-     * terminal.  However, to handle cases where a device may have
-     * source and drain tied to the same net, if there is an existing
-     * entry and the edge direction is opposite of "direction", then
-     * create a new terminal on the other side (i.e., permute source
-     * and drain).
+    /* Set the terminal indicated.  If the terminal indicated is already
+     * set, then create a new breakpoint on the terminal.  However, the
+     * two terminals of a symmetric device (a FET's source and drain)
+     * are both found as terminal 0.  To handle cases where such a
+     * device has source and drain tied to the same net, if there is an
+     * existing entry and the edge direction is not one of the edges of
+     * the first terminal found ("termEdge"), then create a new
+     * terminal on the other side (i.e., permute source and drain).
+     * Terminals of other devices are never permuted.
      */
  
     if (resDev->rd_terminals[2 + n] == (resNode *)NULL)
@@ -88,21 +90,23 @@ ResNewTermDevice(tile, tp, n, xj, yj, direction, PendingList)
 	newnode = TRUE;
 	resDev->rd_terminals[2 + n] = resptr;
     }
-    else if (((ri->sourceEdge & direction) != 0) || (resDev->rd_nterms < 4))
+    else if (((ri->termEdge & direction) != 0) ||
+		!ResDevSwappable(resDev->rd_devptr))
     {
 	resptr = resDev->rd_terminals[2 + n];
     }
-    else if ((n == 0) && (resDev->rd_terminals[3] == (resNode *)NULL))
+    else
     {
-	resptr = (resNode *) mallocMagic((unsigned)(sizeof(resNode)));
-	newnode = TRUE;
-	resDev->rd_terminals[3] = resptr;
-    }
-    else if ((n == 1) && (resDev->rd_terminals[2] == (resNode *)NULL))
-    {
-	resptr = (resNode *) mallocMagic((unsigned)(sizeof(resNode)));
-	newnode = TRUE;
-	resDev->rd_terminals[2] = resptr;
+	/* Use the terminal on the other side, making it if needed */
+	other = (n == 0) ? 3 : 2;
+	if (resDev->rd_terminals[other] == (resNode *)NULL)
+	{
+	    resptr = (resNode *) mallocMagic((unsigned)(sizeof(resNode)));
+	    newnode = TRUE;
+	    resDev->rd_terminals[other] = resptr;
+	}
+	else
+	    resptr = resDev->rd_terminals[other];
     }
 
     if (newnode)
@@ -149,14 +153,14 @@ ResNewSubDevice(tile, tp, xj, yj, direction, PendingList)
 
     if (resDev == NULL) return;		/* Should not happen? */
 
-    if (resDev->rd_fet_subs == (resNode *)NULL)
+    if (resDev->rd_subs == (resNode *)NULL)
     {
 	resptr = (resNode *) mallocMagic((unsigned)(sizeof(resNode)));
 	newnode = TRUE;
-	resDev->rd_fet_subs = resptr;
+	resDev->rd_subs = resptr;
     }
     else
-	resptr = resDev->rd_fet_subs;
+	resptr = resDev->rd_subs;
 
     if (newnode)
     {

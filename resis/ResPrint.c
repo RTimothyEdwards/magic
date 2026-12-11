@@ -113,6 +113,7 @@ ResPrintExtDev(outextfile, devices)
 {
     char *subsName;
     ExtDevice *devptr, *devtest;
+    int i;
 
     for (; devices != NULL; devices = devices->nextDev)
     {
@@ -163,32 +164,35 @@ ResPrintExtDev(outextfile, devices)
 			break;
 		}
 
-		if (devices->subs != NULL)
-		    fprintf(outextfile, " \"%s\"", devices->subs->name);
+		if (devices->rs_terms[RT_SUBS] != NULL)
+		    fprintf(outextfile, " \"%s\"",
+			    devices->rs_terms[RT_SUBS]->name);
 		else if (subsName != NULL)
 		    fprintf(outextfile, " \"%s\"", subsName);
 		else
 		    fprintf(outextfile, " \"None\"");
 
-		if (devices->gate != NULL)
+		if (devices->rs_terms[RT_GATE] != NULL)
 		    fprintf(outextfile, " \"%s\" %d %s",
-			    devices->gate->name,
+			    devices->rs_terms[RT_GATE]->name,
 			    devices->layout->rd_length * 2,
-			    (*devices->rs_gattr == '\0') ? "0" : devices->rs_gattr);
+			    (*devices->rs_attrs[RT_GATE] == '\0') ? "0" :
+			    devices->rs_attrs[RT_GATE]);
 
-		if (devices->source != NULL)
-		    fprintf(outextfile, " \"%s\" %d %s",
-			    devices->source->name,
-			    devices->layout->rd_width,
-			    (*devices->rs_sattr == '\0') ? "0" : devices->rs_sattr);
-
-		/* Don't write drain values for 2-terminal devices */
-		if (devptr->exts_deviceSDCount > 1)
-		    if (devices->drain != NULL)
-		    	fprintf(outextfile, " \"%s\" %d %s",
-				devices->drain->name,
+		/* Write the other terminals.  Don't write a second
+		 * terminal for devices declaring only one terminal.
+		 */
+		for (i = RT_TERM; i < devices->rs_nterms; i++)
+		{
+		    if ((i > RT_TERM) && (devptr->exts_deviceSDCount <= 1))
+			break;
+		    if (devices->rs_terms[i] != NULL)
+			fprintf(outextfile, " \"%s\" %d %s",
+				devices->rs_terms[i]->name,
 				devices->layout->rd_width,
-				(*devices->rs_dattr == '\0') ? "0" : devices->rs_dattr);
+				(*devices->rs_attrs[i] == '\0') ? "0" :
+				devices->rs_attrs[i]);
+		}
 
 		fprintf(outextfile, "\n");
 	    }

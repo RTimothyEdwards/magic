@@ -1774,7 +1774,7 @@ efBuildConnect(def, llx, lly, urx, ury, layerName, upnodeName, downnodeName)
     ConnectionPoint *connpt;
     HashEntry *he;
     Use *subuse;
-    char *hierptr, *qptr, *useid;
+    char *hierptr, *qptr, *useid, *bptr;
 
     /* Can't do anything without a node name to connect to */
     if (!strcmp(downnodeName, "\"None\"")) return;
@@ -1798,8 +1798,18 @@ efBuildConnect(def, llx, lly, urx, ury, layerName, upnodeName, downnodeName)
 
     connpt = (ConnectionPoint *)mallocMagic(sizeof(ConnectionPoint));
 
-    he = HashFind(&def->def_uses, useid);
-    subuse = (Use *)HashGetValue(he);
+    /* Use HashLookOnly(), not HashFind():  an entry with no use must not
+     * be added to the table of uses.  The name of an element of an
+     * arrayed use has the array subscripts after the use id.
+     */
+    he = HashLookOnly(&def->def_uses, useid);
+    if ((he == NULL) && ((bptr = strchr(useid, '[')) != NULL))
+    {
+	*bptr = '\0';
+	he = HashLookOnly(&def->def_uses, useid);
+	*bptr = '[';
+    }
+    subuse = (he == NULL) ? (Use *)NULL : (Use *)HashGetValue(he);
     connpt->conn_use = subuse;
 
     connpt->conn_r.r_xbot = llx;
