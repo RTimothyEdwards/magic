@@ -37,6 +37,7 @@ extern bool CalmaUnique;
 extern TileTypeBitMask *CalmaMaskHints;
 extern bool CalmaMergeTiles;
 extern bool CalmaFlattenArrays;
+extern bool CalmaWriteProperties;
 extern bool CalmaNoDRCCheck;
 extern bool CalmaRecordPaths;
 extern bool CalmaFlattenUses;

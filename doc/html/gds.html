@@ -314,6 +314,19 @@ Read GDSII input or generate GDSII output.
 	    <DD> Backwardly compatible alternative to the <B>datestamp</B>
 		 option.  Setting <B>nodatestamp yes</B> is equivalent to
 		 setting <B>datestamp no</B> (see above).
+	    <DT> <B>properties</B> [<B>yes</B>|<B>no</B>]
+	    <DD> Write cell information that has no GDS equivalent as GDS
+		 property records of cell instances.  These are the name of
+		 each instance, the array indices of an array that does not
+		 start at index zero, and the string properties of each cell.
+		 Note that because GDS maintains properties per instance, not
+		 per cell, the properties are written to the first instance
+		 of the cell defining them.  Any string properties of the
+		 topmost cell are not written, since it has no instance.
+		 Property strings <B>GDS_FILE</B> and <B>GDS_MAG_SOURCE</B>
+		 (see the "property" command) are handled separately.
+		 Use <B>properties no</B> if a GDS file must not contain
+		 property records.  The default is <B>yes</B>.
 	    <DT> <B>undefined</B> [<B>allow</B>|<B>disallow</B>]
 	    <DD> Define the behavior for undefined cells (e.g., cells whose
 		 layout contents could not be found).  If allowed, then the
@@ -371,6 +384,16 @@ Read GDSII input or generate GDSII output.
 	    When writing GDS for a read-only cell (see <B>readonly</B>),
 	    whose GDS is copied from the original file, the original cell
 	    is written in place of the copy.
+       <LI> Cell string properties (see the <B>properties</B> option) are
+	    kept with an instance in GDS, so the properties of the top
+	    cell are lost, and so are the properties of a cell that is
+	    flattened on input (see <B>flatten</B> and <B>flatglob</B>)
+	    and not also placed as an instance.  Read-only cells (see
+	    <B>readonly</B>) are copied from their original GDS file,
+	    so the properties of their subcells are written only if
+	    they were in that file.  A property name longer than 124
+	    characters cannot be written (a long value is split, but
+	    each record must also hold the name).
      </UL>
    </BLOCKQUOTE>
 

@@ -1052,6 +1052,154 @@ calmaMagnifiedCell(
 /*
  * ----------------------------------------------------------------------------
  *
+ * calmaAddPropString --
+ *
+ *	Add a string property read from a GDS property record (attribute
+ *	CALMA_PROP_STRING, value "name=value") to a list of properties of
+ *	the element being read.  If the list already has a property with
+ *	the same name, the value is appended to it (a long value is
+ *	written as several records;  see calmaOutCellProperties()).
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Allocates or reallocates list entries.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaAddPropString(
+    CalmaPropRead **listp,
+    char *str)
+{
+    CalmaPropRead *cpr, *last = NULL;
+    char *sep, *newvalue;
+
+    sep = strchr(str, '=');
+    if ((sep == NULL) || (sep == str))
+    {
+	CalmaReadError("Malformed string property ignored: %s\n", str);
+	return;
+    }
+    *sep = '\0';
+
+    for (cpr = *listp; cpr != NULL; cpr = cpr->cpr_next)
+    {
+	if (!strcmp(cpr->cpr_name, str))
+	{
+	    newvalue = (char *)mallocMagic(strlen(cpr->cpr_value) +
+			strlen(sep + 1) + 1);
+	    strcpy(newvalue, cpr->cpr_value);
+	    strcat(newvalue, sep + 1);
+	    freeMagic(cpr->cpr_value);
+	    cpr->cpr_value = newvalue;
+	    return;
+	}
+	last = cpr;
+    }
+
+    cpr = (CalmaPropRead *)mallocMagic(sizeof(CalmaPropRead));
+    cpr->cpr_name = StrDup((char **)NULL, str);
+    cpr->cpr_value = StrDup((char **)NULL, sep + 1);
+    cpr->cpr_next = NULL;
+    if (last == NULL)
+	*listp = cpr;
+    else
+	last->cpr_next = cpr;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaFreePropList --
+ *
+ *	Free a list of string properties made by calmaAddPropString().
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Frees memory.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaFreePropList(
+    CalmaPropRead *list)
+{
+    CalmaPropRead *cpr;
+
+    free_magic1_t mm1 = freeMagic1_init();
+    for (cpr = list; cpr != NULL; cpr = cpr->cpr_next)
+    {
+	freeMagic(cpr->cpr_name);
+	freeMagic(cpr->cpr_value);
+	freeMagic1(&mm1, (char *)cpr);
+    }
+    freeMagic1_end(&mm1);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaApplyProperties --
+ *
+ *	Set the string properties read from a reference to a cell on the
+ *	cell, and free the list.  Properties are taken only from the first
+ *	reference to the cell that has any (calmaPropReadHash), since
+ *	they belong to the cell and are written only once.  Properties of
+ *	cells that are stripped on input, or of a reference that was only
+ *	flattened into its parent (def is NULL), are dropped, as are
+ *	properties that are never read from GDS (CalmaPropertyExcluded()).
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Sets cell properties.  Frees the list.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaApplyProperties(
+    CellDef *def,
+    char *sname,		/* Name of the cell in the GDS file */
+    CalmaPropRead *list)
+{
+    CalmaPropRead *cpr;
+    PropertyRecord *proprec;
+    HashEntry *he;
+
+    if (list == NULL) return;
+
+    if ((def != NULL) && !((sname != NULL) && CalmaStripMatch(sname)))
+    {
+	he = HashFind(&calmaPropReadHash, (char *)def);
+	if (HashGetValue(he) == NULL)
+	{
+	    HashSetValue(he, (ClientData)1);
+	    for (cpr = list; cpr != NULL; cpr = cpr->cpr_next)
+	    {
+		if (CalmaPropertyExcluded(cpr->cpr_name)) continue;
+		proprec = (PropertyRecord *)mallocMagic(
+			strPropertyRecordSize(strlen(cpr->cpr_value)));
+		proprec->prop_type = PROPERTY_TYPE_STRING;
+		proprec->prop_len = 1;
+		strcpy(proprec->prop_value.prop_string, cpr->cpr_value);
+		DBPropPut(def, cpr->cpr_name, proprec);
+	    }
+	}
+    }
+    calmaFreePropList(list);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
  * calmaElementSref --
  *
  * Process a structure reference (either CALMA_SREF or CALMA_AREF).
@@ -1085,6 +1233,8 @@ calmaElementSref(
     CellDef *def;
     char *useid = NULL, *arraystr = NULL;
     int propAttrType;
+    CalmaPropRead *proplist = NULL;
+    bool placed = FALSE;	/* TRUE if an instance of the cell was placed */
 
     /* Forward reference */
     int gdsCopyPaintFunc(Tile *tile, TileType dinfo, GDSCopyRec *gdsCopyRec);
@@ -1396,14 +1546,18 @@ calmaElementSref(
 	(void) calmaSkipBytes(nbytes);
 
     /* Added by NP --- parse PROPATTR and PROPVALUE record types */
-    /* The PROPATTR types 98 and 99 are defined internally to	 */
-    /* magic and are used to retain information that cannot be	 */
-    /* saved to the GDS file in any other manner.		 */
+    /* The PROPATTR types 98, 99, and 100 are defined internally */
+    /* to magic and are used to retain information that cannot 	 */
+    /* be saved to the GDS file in any other manner.		 */
 
     while (1)
     {
 	READRH(nbytes, rtype);
-	if (nbytes < 0) return -1;
+	if (nbytes < 0)
+	{
+	    calmaFreePropList(proplist);
+	    return -1;
+	}
 	if (rtype == CALMA_PROPATTR)
 	{
 	    READI2(propAttrType);
@@ -1413,7 +1567,10 @@ calmaElementSref(
 		char *s;
 
 		if (!calmaReadStringRecord(CALMA_PROPVALUE, &useid))
+		{
+		    calmaFreePropList(proplist);
 		    return -1;
+		}
 
 		/* Magic prohibits comma and slash from use names */
 		for (s = useid; *s; s++)
@@ -1432,7 +1589,10 @@ calmaElementSref(
 	    else if (propAttrType == CALMA_PROP_ARRAY_LIMITS)
 	    {
 		if (!calmaReadStringRecord(CALMA_PROPVALUE, &arraystr))
+		{
+		    calmaFreePropList(proplist);
 		    return -1;
+		}
 		else if (arraystr)
 		{
 		    int xl, xh, yl, yh;
@@ -1448,6 +1608,34 @@ calmaElementSref(
 			yhi = yh;
 		    }
 		}
+	    }
+	    else if (propAttrType == CALMA_PROP_STRING)
+	    {
+		/* String property of the cell (see calmaOutCellProperties()) */
+		char *propstr;
+
+		if (!calmaReadStringRecord(CALMA_PROPVALUE, &propstr))
+		{
+		    calmaFreePropList(proplist);
+		    return -1;
+		}
+		calmaAddPropString(&proplist, propstr);
+		freeMagic(propstr);
+	    }
+	    else
+	    {
+		/* Some other tool's property:  skip its value, so that	*/
+		/* any properties following it are still read.		*/
+		READRH(nbytes, rtype);
+		if (nbytes < 0)
+		{
+		    calmaFreePropList(proplist);
+		    return -1;
+		}
+		if (rtype == CALMA_PROPVALUE)
+		    (void) calmaSkipBytes(nbytes - CALMAHEADERLENGTH);
+		else
+		    UNREADRH(nbytes, rtype);
 	    }
 	}
 	else
@@ -1532,6 +1720,7 @@ calmaElementSref(
 	    }
 	    else
 		DBPlaceCell(use, cifReadCellDef);
+		placed = TRUE;
 
 	    break;	// No need to do 2nd loop
 	}
@@ -1607,6 +1796,7 @@ calmaElementSref(
 		else
 		{
 		    DBPlaceCell(use, cifReadCellDef);
+		    placed = TRUE;
 		    madeinst = TRUE;
 		}
 	    }
@@ -1634,10 +1824,15 @@ calmaElementSref(
 	    else
 	    {
 		DBPlaceCell(use, cifReadCellDef);
+		placed = TRUE;
 		madeinst = TRUE;
 	    }
 	}
     }
+
+    /* Apply any string properties to the cell, if it was placed	*/
+    /* (not if it was only flattened into the parent).		*/
+    calmaApplyProperties((placed) ? def : (CellDef *)NULL, sname, proplist);
 
     /* Done with allocated variables */
     if (sname != NULL) freeMagic(sname);

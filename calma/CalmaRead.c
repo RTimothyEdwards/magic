@@ -153,6 +153,7 @@ HashTable calmaLayerHash;
  * in this file.  Indexed by cell def name.
  */
 HashTable calmaDefInitHash;
+HashTable calmaPropReadHash;	/* Cells given string properties (calmaApplyProperties) */
 
 /* Common stuff to ignore */
 const int calmaElementIgnore[] = { CALMA_ELFLAGS, CALMA_PLEX, -1 };
@@ -226,6 +227,7 @@ CalmaReadFile(
     (void) DBCellSrDefs(0, calmaWriteInitFunc, (ClientData) NULL);
 
     HashInit(&calmaDefInitHash, 32, 0);
+    HashInit(&calmaPropReadHash, 32, HT_WORDKEYS);
     calmaLApresent = FALSE;
     calmaInputFile = file;
 
@@ -322,6 +324,7 @@ done:
 	calmaHashStamps(file);
 
     HashKill(&calmaDefInitHash);
+    HashKill(&calmaPropReadHash);
     UndoEnable();
 
     if (calmaErrorFile != NULL)

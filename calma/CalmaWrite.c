@@ -77,6 +77,7 @@ bool CalmaDoLibrary = FALSE;	  /* If TRUE, do not output the top level */
 bool CalmaDoLabels = TRUE;	  /* If FALSE, don't output labels with GDS-II */
 bool CalmaDoLower = TRUE;	  /* If TRUE, allow lowercase labels. */
 bool CalmaFlattenArrays = FALSE;  /* If TRUE, output arrays as individual uses */
+bool CalmaWriteProperties = TRUE; /* If FALSE, output no property records */
 bool CalmaAddendum = FALSE;	  /* If TRUE, do not output readonly cell defs */
 time_t *CalmaDateStamp = NULL;	  /* If non-NULL, output this for creation date stamp */
 bool CalmaAllowUndefined = FALSE; /* If TRUE, allow calls to undefined cells */
@@ -152,6 +153,10 @@ int calmaPaintLayerType;
 HashTable calmaLibHash;
 HashTable calmaPrefixHash;
 HashTable calmaUndefHash;
+static HashTable calmaPropHash;	/* Cells whose properties have been output */
+
+/* Forward declarations */
+static void calmaOutCellProperties(CellDef *def, FILETYPE f);
 
 
 /* -------------------------------------------------------------------- */
@@ -305,6 +310,7 @@ CalmaWrite(
     HashInit(&calmaLibHash, 32, 0);
     HashInit(&calmaPrefixHash, 32, 0);
     HashInit(&calmaUndefHash, 32, 0);
+    HashInit(&calmaPropHash, 32, HT_WORDKEYS);
 
     /*
      * Make sure that the entire hierarchy rooted at rootDef is
@@ -388,6 +394,7 @@ CalmaWrite(
     HashFreeKill(&calmaLibHash);
     HashKill(&calmaPrefixHash);
     HashFreeKill(&calmaUndefHash);
+    HashKill(&calmaPropHash);
     return (good);
 }
 
@@ -1778,6 +1785,9 @@ calmaWriteUseFunc(
 		calmaOutI4(xxlate, f);
 		calmaOutI4(yxlate, f);
 
+		/* String properties of the cell (first use of the cell only) */
+		calmaOutCellProperties(use->cu_def, f);
+
 		/* End of element */
 		calmaOutRH(4, CALMA_ENDEL, CALMA_NODATA, f);
 	    }
@@ -1848,15 +1858,19 @@ calmaWriteUseFunc(
 	/* Property attributes/value pairs. */
 	/* Add a CellUse ID property, if the CellUse has a non-default name */
 	/* (Modified 11/11/2022:  Do this always, not just the non-default case) */
+	/* No property records are written if "gds properties no" is set.	 */
 
-	calmaOutRH(6, CALMA_PROPATTR, CALMA_I2, f);
-	calmaOutI2(CALMA_PROP_USENAME_STD, f);
-	calmaOutStringRecord(CALMA_PROPVALUE, use->cu_id, f);
+	if (CalmaWriteProperties)
+	{
+	    calmaOutRH(6, CALMA_PROPATTR, CALMA_I2, f);
+	    calmaOutI2(CALMA_PROP_USENAME_STD, f);
+	    calmaOutStringRecord(CALMA_PROPVALUE, use->cu_id, f);
+	}
 
 	/* Add an array limits property, if the CellUse is an array and */
 	/* limits of the array (xlo, ylo) are not zero (the default).	*/
 
-	if ((use->cu_xlo != 0) || (use->cu_ylo != 0))
+	if (CalmaWriteProperties && ((use->cu_xlo != 0) || (use->cu_ylo != 0)))
 	{
 	    char arraystr[128];
 	    sprintf(arraystr, "%d_%d_%d_%d", use->cu_xlo, use->cu_xhi,
@@ -1866,11 +1880,224 @@ calmaWriteUseFunc(
 	    calmaOutStringRecord(CALMA_PROPVALUE, arraystr, f);
 	}
 
+	/* String properties of the cell (first use of the cell only) */
+	calmaOutCellProperties(use->cu_def, f);
+
 	/* End of element */
 	calmaOutRH(4, CALMA_ENDEL, CALMA_NODATA, f);
     }
 
     return (0);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * CalmaPropertyExcluded --
+ *
+ *	Determine if a cell property is one that is never written to or
+ *	read from GDS property records (see calmaOutCellProperties()).
+ *	"GDS_FILE" and "GDS_MAG_SOURCE" record where the cell was read
+ *	from and are set when the GDS file is read.
+ *
+ * Results:
+ *	TRUE if the property is excluded, FALSE otherwise.
+ *
+ * Side effects:
+ *	None.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+bool
+CalmaPropertyExcluded(
+    const char *name)
+{
+    return ((!strcmp(name, "GDS_FILE")) || (!strcmp(name, "GDS_MAG_SOURCE")));
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaOutRawStringRecord --
+ *
+ *	Output a string record exactly as given (unlike
+ *	calmaOutStringRecord(), which modifies characters that are not
+ *	allowed in names and labels).  The record is padded with a null
+ *	character to an even length.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the stream file.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+calmaOutRawStringRecord(
+    int type,		/* Type of this record (data type is ASCII string) */
+    const char *str,	/* String to be output */
+    int len,		/* Number of characters of str to output */
+    FILETYPE f)		/* Stream file */
+{
+    bool odd = (len & 1) ? TRUE : FALSE;
+
+    calmaOutI2(len + (odd ? 1 : 0) + 4, f);	/* Record length */
+    (void) FPUTC(type, f);		/* Record type */
+    (void) FPUTC(CALMA_ASCII, f);	/* Data type */
+    while (len--) (void) FPUTC(*str++, f);
+    if (odd) (void) FPUTC('\0', f);
+}
+
+/* Client data for calmaPropListFunc() */
+
+typedef struct
+{
+    char **cpl_names;		/* Names of string properties */
+    int cpl_count;		/* Number of names */
+    int cpl_size;		/* Space allocated for names */
+} CalmaPropList;
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaPropListFunc --
+ *
+ *	Callback from DBPropEnum() in calmaOutCellProperties():  add the
+ *	name of each string property that is to be output to a list.
+ *
+ * Results:
+ *	0 to keep the search going.
+ *
+ * Side effects:
+ *	Adds to the list, reallocating it as needed.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static int
+calmaPropListFunc(
+    char *name,
+    PropertyRecord *value,
+    CalmaPropList *cpl)
+{
+    char **newnames;
+
+    if ((value == NULL) || (value->prop_type != PROPERTY_TYPE_STRING))
+	return 0;
+    if (CalmaPropertyExcluded(name))
+	return 0;
+
+    if (cpl->cpl_count == cpl->cpl_size)
+    {
+	cpl->cpl_size = (cpl->cpl_size == 0) ? 8 : cpl->cpl_size * 2;
+	newnames = (char **)mallocMagic(cpl->cpl_size * sizeof(char *));
+	if (cpl->cpl_count > 0)
+	{
+	    memcpy(newnames, cpl->cpl_names, cpl->cpl_count * sizeof(char *));
+	    freeMagic((char *)cpl->cpl_names);
+	}
+	cpl->cpl_names = newnames;
+    }
+    cpl->cpl_names[cpl->cpl_count++] = name;
+    return 0;
+}
+
+/* qsort() comparison function for property names */
+
+static int
+calmaPropNameCmp(
+    const void *a,
+    const void *b)
+{
+    return strcmp(*(char * const *)a, *(char * const *)b);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaOutCellProperties --
+ *
+ *	Output the string properties of a cell as GDS property records
+ *	(attribute CALMA_PROP_STRING) of a reference to the cell.  This is
+ *	done only for the first reference to each cell written, since
+ *	the properties belong to the cell, not the reference.  Each
+ *	property is written as "name=value".  A value too long for one
+ *	PROPVALUE record (CALMA_PROPVALUE_MAX characters including the
+ *	name) is split into several records with the same name, which
+ *	are concatenated when read.  Properties are written in order of
+ *	name, so that the output does not depend on the order of the
+ *	property table.  Nothing is written if "gds properties no" is
+ *	set.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the stream file.  Records the cell in calmaPropHash.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+calmaOutCellProperties(
+    CellDef *def,
+    FILETYPE f)
+{
+    HashEntry *he;
+    CalmaPropList cpl;
+    PropertyRecord *proprec;
+    char *value, *record;
+    int i, namelen, vallen, chunk, maxchunk;
+
+    if (!CalmaWriteProperties) return;
+
+    he = HashFind(&calmaPropHash, (char *)def);
+    if (HashGetValue(he) != NULL) return;
+    HashSetValue(he, (ClientData)1);
+
+    cpl.cpl_names = NULL;
+    cpl.cpl_count = 0;
+    cpl.cpl_size = 0;
+    DBPropEnum(def, calmaPropListFunc, (ClientData)&cpl);
+    if (cpl.cpl_count == 0) return;
+
+    qsort(cpl.cpl_names, cpl.cpl_count, sizeof(char *), calmaPropNameCmp);
+
+    record = (char *)mallocMagic(CALMA_PROPVALUE_MAX + 1);
+    for (i = 0; i < cpl.cpl_count; i++)
+    {
+	proprec = DBPropGet(def, cpl.cpl_names[i], NULL);
+	value = proprec->prop_value.prop_string;
+	namelen = strlen(cpl.cpl_names[i]);
+	maxchunk = CALMA_PROPVALUE_MAX - namelen - 1;
+	if (maxchunk < 1)
+	{
+	    TxError("Property name \"%s\" of cell %s is too long to be "
+			"written to GDS.\n", cpl.cpl_names[i], def->cd_name);
+	    continue;
+	}
+	vallen = strlen(value);
+
+	/* Write at least one record, even for an empty value */
+	do
+	{
+	    chunk = MIN(vallen, maxchunk);
+	    memcpy(record, cpl.cpl_names[i], namelen);
+	    record[namelen] = '=';
+	    memcpy(record + namelen + 1, value, chunk);
+	    calmaOutRH(6, CALMA_PROPATTR, CALMA_I2, f);
+	    calmaOutI2(CALMA_PROP_STRING, f);
+	    calmaOutRawStringRecord(CALMA_PROPVALUE, record,
+			namelen + 1 + chunk, f);
+	    value += chunk;
+	    vallen -= chunk;
+	} while (vallen > 0);
+    }
+    freeMagic(record);
+    freeMagic((char *)cpl.cpl_names);
 }
 
 /*

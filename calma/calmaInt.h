@@ -102,6 +102,10 @@
 #define CALMA_PROP_USENAME_STD	61	/* To record non-default cell use ids */
 #define CALMA_PROP_USENAME	98	/* To record non-default cell use ids */
 #define CALMA_PROP_ARRAY_LIMITS	99	/* To record non-default array limits */
+#define CALMA_PROP_STRING	100	/* To record string properties of cells */
+
+/* Maximum length of a PROPVALUE string, per the GDS-II specification */
+#define CALMA_PROPVALUE_MAX	126
 
 /* Flags for transforms */
 #define	CALMA_STRANS_UPSIDEDOWN	0x8000	/* Mirror about X axis before rot */
@@ -237,6 +241,20 @@ extern CellDef *calmaFindCell(const char *name, bool *was_called, bool *predefin
 
 /* (Added by Nishit, 8/18/2004--8/24/2004) */
 extern CellDef *calmaLookCell(char *name);
+extern bool CalmaPropertyExcluded(const char *name);
+
+/* String properties read from a cell reference (see calmaAddPropString()) */
+typedef struct calmapropread
+{
+    struct calmapropread *cpr_next;
+    char *cpr_name;
+    char *cpr_value;
+} CalmaPropRead;
+
+extern HashTable calmaPropReadHash;
+extern void calmaAddPropString(CalmaPropRead **listp, char *str);
+extern void calmaFreePropList(CalmaPropRead *list);
+extern void calmaApplyProperties(CellDef *def, char *sname, CalmaPropRead *list);
 
 extern const char *calmaRecordName(int rtype);
 extern void calmaSkipSet(const int *skipwhat);
