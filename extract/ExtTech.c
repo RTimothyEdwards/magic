@@ -2743,18 +2743,37 @@ ExtTechLine(sectionName, argc, argv)
 		case DEV_DIODE:
 		case DEV_PDIODE:
 		case DEV_NDIODE:
+		    /* Either of:					*/
+		    /*   device diode model pos_types neg_types		*/
+		    /*		[subs_node_name]			*/
+		    /*   device diode model pos_types neg_types		*/
+		    /*		subs_types [subs_node_name]		*/
+		    /* In the first form, the substrate types are the	*/
+		    /* negative types.  The second form is recognized	*/
+		    /* by the argument after the negative types being a	*/
+		    /* list of layer types.				*/
+
 		    DBTechNoisyNameMask(argv[4], &termtypes[0]); /* negative types */
 		    TTMaskSetMask(allExtractTypes, &termtypes[0]);
 		    termtypes[1] = DBZeroTypeBits;
 		    nterm = 1;
-		    if ((argc > 4) && strcmp(argv[4], "None"))
+		    if ((argc > 5) && (DBTechNameMask(argv[5], &subsTypes) > 0))
 		    {
-			DBTechNoisyNameMask(argv[4], &subsTypes);   /* substrate */
+			/* substrate types given */
 			TTMaskSetMask(allExtractTypes, &subsTypes);
+			if (argc > 6) subsName = argv[6];
 		    }
 		    else
-			subsTypes = DBZeroTypeBits;
-		    if (argc > 5) subsName = argv[5];
+		    {
+			if (strcmp(argv[4], "None"))
+			{
+			    DBTechNoisyNameMask(argv[4], &subsTypes);   /* substrate */
+			    TTMaskSetMask(allExtractTypes, &subsTypes);
+			}
+			else
+			    subsTypes = DBZeroTypeBits;
+			if (argc > 5) subsName = argv[5];
+		    }
 		    break;
 
 		case DEV_RES:

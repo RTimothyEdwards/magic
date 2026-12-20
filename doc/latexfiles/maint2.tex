@@ -2928,7 +2928,8 @@ independent {\itshape terminals} of the device.
    \ii {\bfseries device resistor} {\itshape model resist\_types term\_types} \\
    \ii {\bfseries device bjt} {\itshape model base\_types emitter\_types
 	collector\_types} \\
-   \ii {\bfseries device diode} {\itshape model pos\_types neg\_types} \\
+   \ii {\bfseries device diode} {\itshape model pos\_types neg\_types}
+	[[{\itshape subs\_types}] {\itshape subs\_node\_name}] \\
    \ii {\bfseries device subcircuit} {\itshape model gate\_types}
 	[{\itshape term\_types} [{\itshape subs\_types}]] \\
    \ii {\bfseries device rsubcircuit} {\itshape model id\_types term\_types}
@@ -2969,7 +2970,11 @@ Arguments are as follows:
    \item {\itshape pos\_types} Layer types that represent the positive (anode)
 	terminal of a diode or P-N junction.
    \item {\itshape neg\_types} Layer types that represent the negative (cathode)
-	terminal of a diode or P-N junction.
+	terminal of a diode or P-N junction.  If a diode does not give
+	{\itshape subs\_types}, then these are also the substrate types.
+	The argument after {\itshape neg\_types} is taken to be
+	{\itshape subs\_types} if it is a list of layer types, and
+	otherwise to be {\itshape subs\_node\_name}.
    \item {\itshape id\_types} Identifier layers that identify a specific
 	resistor type.
    \item {\itshape subs\_node\_name} The default name of a substrate node in

@@ -967,7 +967,22 @@ runexttospice:
 	    char *locsubname, *bangptr;
 	    bool isgood = TRUE;
 
-	    locsubname = StrDup(NULL, subname);
+	    /* A substrate name beginning with "$" is a Tcl variable.	*/
+	    /* Use its value, and if it is not set (or this is not the	*/
+	    /* Tcl version), then there is no global name.		*/
+
+	    if (subname[0] == '$')
+	    {
+		resstr = NULL;
+#ifdef MAGIC_WRAPPER
+		resstr = (char *)Tcl_GetVar(magicinterp, &subname[1],
+			TCL_GLOBAL_ONLY);
+#endif
+		if (resstr == NULL) continue;
+		locsubname = StrDup(NULL, resstr);
+	    }
+	    else
+		locsubname = StrDup(NULL, subname);
 
 	    if (esFormat != CDL)
 	    {

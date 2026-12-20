@@ -203,7 +203,12 @@ Attach a "property" (string key and value pair) to the edit cell
 	     value string should be the text of the line as it should appear
 	     in a "<B>device</B>" line in the output <TT>.ext</TT> file when the
 	     cell is extracted.  That includes the names of all ports and any
-	     parameters to be output.  As the output device is defined inside
+	     parameters to be output.  The line is written as given (except
+	     that the model name may be replaced with the name of a matching
+	     device in the technology file), so the coordinates and values
+	     such as length and width are in magic's internal units, as in
+	     the <TT>.ext</TT> file.  These values are not changed if the
+	     internal grid is rescaled.  As the output device is defined inside
 	     the subcircuit of the cell in which it is defined, the ports may
 	     be reordered between the subcircuit and the instantiation of the
 	     device.  The use of either form of the <B>device</B> property

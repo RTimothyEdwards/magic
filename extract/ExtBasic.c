@@ -368,7 +368,7 @@ extBasic(def, outFile)
     /* Output devices and connectivity between nodes */
     if (!SigInterruptPending)
     {
-	int llx, lly, urx, ury, devidx, l, w;
+	int llx, lly, urx, ury, devidx;
 	char *token, *modelname, *subsnode;
 	char *propvalue;
 
@@ -386,8 +386,9 @@ extBasic(def, outFile)
 
 	else if (propfound)
 	{
-	    /* Sanity checking on syntax of property line, plus	*/
-	    /* conversion of values to internal units.		*/
+	    /* Sanity checking on syntax of property line.  The	*/
+	    /* model name is replaced by the name of a matching	*/
+	    /* device record;  the rest is output verbatim.		*/
 	    propvalue = StrDup((char **)NULL, propptr);
 	    token = strtok(propvalue, " ");
 
@@ -427,117 +428,32 @@ extBasic(def, outFile)
 			modelname = StrDup((char **)NULL, token);
 		}
 	    }
+	    /* The device location is given by four integer values;	*/
+	    /* check that they are present.  These, and everything	*/
+	    /* after them (length and width, area and perimeter,	*/
+	    /* parameters, and terminals, depending on the device	*/
+	    /* class), are already in the units of the .ext file (magic	*/
+	    /* internal units) and are output verbatim.		*/
+
 	    if (propfound)
 	    {
-		token = strtok(NULL, " ");
-		if ((token == NULL) || (sscanf(token, "%d", &llx) != 1))
-		    propfound = FALSE;
-		else
-		    llx *= ExtCurStyle->exts_unitsPerLambda;
-	    }
-	    if (propfound)
-	    {
-		token = strtok(NULL, " ");
-		if ((token == NULL) || (sscanf(token, "%d", &lly) != 1))
-		    propfound = FALSE;
-		else
-		    lly *= ExtCurStyle->exts_unitsPerLambda;
-	    }
-	    if (propfound)
-	    {
-		token = strtok(NULL, " ");
-		if ((token == NULL) || (sscanf(token, "%d", &urx) != 1))
-		    propfound = FALSE;
-		else
+		int coords[4], i;
+
+		for (i = 0; i < 4; i++)
 		{
-		    urx *= ExtCurStyle->exts_unitsPerLambda;
-		    if (urx <= llx) urx++;
+		    token = strtok(NULL, " ");
+		    if ((token == NULL) || (sscanf(token, "%d", &coords[i]) != 1))
+		    {
+			propfound = FALSE;
+			break;
+		    }
 		}
-	    }
-	    if (propfound)
-	    {
-		token = strtok(NULL, " ");
-		if ((token == NULL) || (sscanf(token, "%d", &ury) != 1))
-		    propfound = FALSE;
-		else
+		if (propfound)
 		{
-		    ury *= ExtCurStyle->exts_unitsPerLambda;
-		    if (ury <= lly) ury++;
-		}
-	    }
-	    if (propfound)
-	    {
-		switch (devidx)
-		{
-		    case DEV_FET:
-			/* Read area */
-			token = strtok(NULL, " ");
-			if ((token == NULL) || (sscanf(token, "%d", &w) != 1))
-			    propfound = FALSE;
-			else
-			    w *= ExtCurStyle->exts_unitsPerLambda *
-			    	   ExtCurStyle->exts_unitsPerLambda;
-			/* Read perimeter */
-			token = strtok(NULL, " ");
-			if ((token == NULL) || (sscanf(token, "%d", &l) != 1))
-			    propfound = FALSE;
-			else
-			    l *= ExtCurStyle->exts_unitsPerLambda;
-			break;
-		    case DEV_MOSFET:
-		    case DEV_ASYMMETRIC:
-		    case DEV_BJT:
-			/* Read width */
-			token = strtok(NULL, " ");
-			if ((token == NULL) || (sscanf(token, "%d", &w) != 1))
-			    propfound = FALSE;
-			else
-			    w *= ExtCurStyle->exts_unitsPerLambda;
-			/* Read length */
-			token = strtok(NULL, " ");
-			if ((token == NULL) || (sscanf(token, "%d", &l) != 1))
-			    propfound = FALSE;
-			else
-			    l *= ExtCurStyle->exts_unitsPerLambda;
-			break;
-		    case DEV_RES:
-			if (strcmp(modelname, "None"))
-			{
-			    /* Read width */
-			    token = strtok(NULL, " ");
-			    if ((token == NULL) || (sscanf(token, "%d", &w) != 1))
-				propfound = FALSE;
-			    else
-				w *= ExtCurStyle->exts_unitsPerLambda;
-			    /* Read length */
-			    token = strtok(NULL, " ");
-			    if ((token == NULL) || (sscanf(token, "%d", &l) != 1))
-				propfound = FALSE;
-			    else
-				l *= ExtCurStyle->exts_unitsPerLambda;
-			    break;
-			}
-			break;
-		    case DEV_CAP:
-		    case DEV_CAPREV:
-			if (strcmp(modelname, "None"))
-			{
-			    /* Read area */
-			    token = strtok(NULL, " ");
-			    if ((token == NULL) || (sscanf(token, "%d", &w) != 1))
-				propfound = FALSE;
-			    else
-				w *= ExtCurStyle->exts_unitsPerLambda *
-				     ExtCurStyle->exts_unitsPerLambda;
-			    /* Read perimeter */
-			    token = strtok(NULL, " ");
-			    if ((token == NULL) || (sscanf(token, "%d", &l) != 1))
-				propfound = FALSE;
-			    else
-				l *= ExtCurStyle->exts_unitsPerLambda;
-			    break;
-			}
-			break;
+		    llx = coords[0];
+		    lly = coords[1];
+		    urx = coords[2];
+		    ury = coords[3];
 		}
 	    }
 
@@ -549,23 +465,8 @@ extBasic(def, outFile)
 		    fprintf(outFile, "device %s", extDevTable[devidx]);
 		fprintf(outFile, " %s %d %d %d %d", modelname,
 				llx, lly, urx, ury);
-		switch (devidx) {
-		    case DEV_FET:
-		    case DEV_MOSFET:
-		    case DEV_ASYMMETRIC:
-		    case DEV_BJT:
-			fprintf(outFile, " %d %d", w, l);
-			break;
-		    case DEV_RES:
-		    case DEV_CAP:
-		    case DEV_CAPREV:
-			if (strcmp(modelname, "None"))
-			    fprintf(outFile, " %d %d", w, l);
-			break;
-		}
+
 		/* Print remainder of arguments verbatim. */
-		/* Note:  There should be additional checks on 	*/
-		/* node triplets including area and perim. conversions */
 		while (1) {
 		    token = strtok(NULL, " ");
 		    if (token == NULL)
@@ -573,6 +474,7 @@ extBasic(def, outFile)
 		    else
 			fprintf(outFile, " %s", token);
 		}
+		fprintf(outFile, "\n");
 	    }
 	    else if (devidx >= 0)
 	    {
