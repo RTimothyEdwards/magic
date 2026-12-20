@@ -667,7 +667,9 @@ calmaElementPath(void)
 
     /* Create path end extensions */
 
-    if (extend1 > 0)
+    if ((extend1 > 0) && !pathheadp->cifp_next)
+	CalmaReadError("Improper path; extension ignored.\n");
+    else if (extend1 > 0)
     {
 	if (pathheadp->cifp_x > pathheadp->cifp_next->cifp_x)
 	    pathheadp->cifp_x += extend1;
