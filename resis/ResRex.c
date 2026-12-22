@@ -98,6 +98,15 @@ ExtResisForDef(celldef, resisdata)
     ResExtNode  *node;
     int                result, idx, i;
     char       *devname;
+    bool	propfound = FALSE;
+
+    /* Check if this subcell uses the "device" property, in which
+     * case it should be assumed that all parasitics are taken care
+     * of in the device model and the subcell should remain untouched
+     * by "extresist".
+     */
+    DBPropGet(celldef, "device", &propfound);
+    if (propfound) return;
 
     ResRDevList = NULL;
     ResOriginalNodes = NULL;
