@@ -2425,9 +2425,11 @@ CmdDoProperty(
     };
 
     /* If the first keyword is "list", then set dolist and increment
-     * the starting argument position.
+     * the starting argument position.  "cellname list property ..."
+     * passes the position after "property", so check for "list" as
+     * the command's first argument, too.
      */
-    dolist = FALSE;
+    dolist = ((argstart > 1) && !strcmp(cmd->tx_argv[1], "list"));
     if (locargc > 1)
     {
 	if (!strcmp(cmd->tx_argv[argstart], "list"))
