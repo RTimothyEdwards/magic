@@ -256,6 +256,14 @@ extern void calmaAddPropString(CalmaPropRead **listp, char *str);
 extern void calmaFreePropList(CalmaPropRead *list);
 extern void calmaApplyProperties(CellDef *def, char *sname, CalmaPropRead *list);
 
+/* Name of the structure in which KLayout saves library and PCell	*/
+/* information (see calmaReadContextCell())				*/
+#define CALMA_CONTEXT_CELL	"$$$CONTEXT_INFO$$$"
+
+extern HashTable calmaContextHash;
+extern bool calmaReadContextCell(void);
+extern void calmaApplyContext(void);
+
 extern const char *calmaRecordName(int rtype);
 extern void calmaSkipSet(const int *skipwhat);
 extern bool calmaParseUnits(void);

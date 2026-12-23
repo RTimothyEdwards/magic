@@ -203,17 +203,18 @@ Attach a "property" (string key and value pair) to the edit cell
 	     value string should be the text of the line as it should appear
 	     in a "<B>device</B>" line in the output <TT>.ext</TT> file when the
 	     cell is extracted.  That includes the names of all ports and any
-	     parameters to be output.  The line is written as given (except
-	     that the model name may be replaced with the name of a matching
-	     device in the technology file), so the coordinates and values
-	     such as length and width are in magic's internal units, as in
-	     the <TT>.ext</TT> file.  These values are not changed if the
-	     internal grid is rescaled.  As the output device is defined inside
-	     the subcircuit of the cell in which it is defined, the ports may
-	     be reordered between the subcircuit and the instantiation of the
-	     device.  The use of either form of the <B>device</B> property
-	     precludes the generation of parasitics associated with the cell.
-	     All parasitics are assumed to be included in the device model.
+	     parameters to be output.  The line is output exactly as given. <BR>
+	     <I>Caveats:</I> An argument in magic's internal units will not
+	     scale with an internal grid rescaling.  Port names must match
+	     ports defined in the device.  Device parasitics will be assumed
+	     to be part of the device model and will be ignored. <BR>
+	     <I>Note:</I> A more general purpose method was introduced in
+	     magic version 8.3.719.  A Tcl procedure
+	     <I>library</I><B>::</B><I>gencell</I><B>_extract</B> can be
+	     defined which takes the <B>parameters</B> property list as an
+	     argument and returns the string to be written to the <TT>.ext</TT>
+	     file.  If this procedure exists, it takes precedence over the
+	     <B>device</B> property.
 	<DT> <B>parameter</B>
 	<DD> If, when an instance of the cell's subcircuit is generated in the
 	     output netlist, the instance should be passed one or more
@@ -232,7 +233,7 @@ Attach a "property" (string key and value pair) to the edit cell
 	     must have a multiple of four values, all of which are parsed as type
 	     <B>dimension</B>. <P>
 	     <I>NOTE</I>:  A mask hint will only appear in the GDS or CIF output
-	     if there is a corresponding "<B>mask-hints</B> <I>type</B>" record in
+	     if there is a corresponding "<B>mask-hints</B> <I>type</I>" record in
 	     the tech file's <B>cifoutput</B> section as part of a <B>layer</B> or
 	     <B>templayer</B> which determines when and how the mask hint is handled.  
 	     Usually the mask hint is OR'd with the rest of the layer, but that may

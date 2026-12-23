@@ -41,6 +41,21 @@
 # device parameters.  The fourth checks the parameters for
 # legal values.  The fifth draws the device.
 #
+# A toolkit may also supply an optional procedure:
+#
+# 6. ${library}::${gencell_type}_extract {parameters}
+#
+# which, if it exists, is called by the extractor with the
+# gencell's parameters, and returns the device record to write
+# into the cell's .ext file (the text that follows "device",
+# in the same form as the value of the "device" property).  If
+# it does not exist or returns an empty string, the "device"
+# property is used, if the cell has one.  The procedure does not
+# need the other five procedures;  this allows cells made by
+# another tool, such as KLayout PCells read from GDS (which are
+# given properties "library", "gencell", and "parameters"), to
+# be extracted as devices.
+#
 # If "library" is not specified then it defaults to "toolkit".
 # Otherwise, where specified, the name "gencell_fullname"
 # is equivalent to "${library}::${gencell_type}"

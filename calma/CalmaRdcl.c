@@ -422,6 +422,18 @@ calmaParseStructure(
 	return calmaSkipTo(CALMA_ENDSTR);
     }
 
+    /* KLayout compatibility level:					*/
+    /* KLayout saves library and PCell information in a structure that	*/
+    /* is not part of the layout.  Read the information and discard the	*/
+    /* structure.							*/
+
+    if (!isMagnified && !strcmp(strname, CALMA_CONTEXT_CELL))
+    {
+	TxPrintf("Reading KLayout context information.\n");
+	freeMagic(strname);
+	return calmaReadContextCell();
+    }
+
     TxPrintf("Reading \"%s\".\n", strname);
 
     /* Used for read-only and annotated LEF views */
@@ -1196,6 +1208,483 @@ calmaApplyProperties(
     }
     calmaFreePropList(list);
 }
+
+/* Start of KLayout compatibility code */
+
+/* One string read from the KLayout context cell (calmaReadContextCell()) */
+
+typedef struct calmactxstr
+{
+    struct calmactxstr *ccs_next;
+    int ccs_index;		/* Index of the string (PROPATTR value) */
+    int ccs_part;		/* Part number of a split string, or -1 */
+    char *ccs_string;
+} CalmaContextString;
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaReadContextCell --
+ *
+ *	KLayout compatibility:  GDS has limited structures for storing
+ *	arbitrary data.  Unfortunately, those structures are tied to
+ *	cell uses and not cell defs.  This has led to all sorts of ways
+ *	to store and retrieve arbitrary cell data.  KLayout and magic
+ *	have different methods.  However, KLayout's method involves a
+ *	special cell name, so it's easy enough to detect and provide
+ *	a compatibility layer for reading cell property data.
+ *
+ *	Read the structure named CALMA_CONTEXT_CELL, in which KLayout saves
+ *	the library and PCell information of library cells and PCell
+ *	variants.  The structure has a reference (at the origin) to each
+ *	such cell, with a property for each string of information:  the
+ *	property attribute is the index of the string, and the property
+ *	value is the string, e.g., "LIB=SG13_dev", "PCELL=cap_cmomi", or
+ *	"P(w)='10.0u'".  A string too long for one property value is split
+ *	into parts written as "#<index>,<part>:<substring>".  Strings are
+ *	saved by cell name in calmaContextHash for calmaApplyContext().
+ *	The structure is not made into a cell.
+ *
+ * Results:
+ *	TRUE if the structure was read, FALSE on a read error.
+ *
+ * Side effects:
+ *	Consumes input up to and including the end of the structure.
+ *	Adds entries to calmaContextHash.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+bool
+calmaReadContextCell(void)
+{
+    int nbytes, rtype, attr = 0, index, part, offset;
+    char *sname = NULL, *str;
+    bool inref = FALSE;
+    HashEntry *he;
+    CalmaContextString *ccs;
+
+    while (TRUE)
+    {
+	READRH(nbytes, rtype);
+	if (nbytes < 0)
+	{
+	    CalmaReadError("Unexpected EOF in %s.\n", CALMA_CONTEXT_CELL);
+	    if (sname != NULL) freeMagic(sname);
+	    return FALSE;
+	}
+	switch (rtype)
+	{
+	    case CALMA_ENDSTR:
+		if (sname != NULL) freeMagic(sname);
+		return TRUE;
+
+	    case CALMA_SREF:
+	    case CALMA_AREF:
+		inref = TRUE;
+		if (sname != NULL) freeMagic(sname);
+		sname = NULL;
+		(void) calmaSkipBytes(nbytes - CALMAHEADERLENGTH);
+		break;
+
+	    case CALMA_ENDEL:
+		inref = FALSE;
+		(void) calmaSkipBytes(nbytes - CALMAHEADERLENGTH);
+		break;
+
+	    case CALMA_SNAME:
+		UNREADRH(nbytes, rtype);
+		if (!calmaReadStringRecord(CALMA_SNAME, &str))
+		{
+		    if (sname != NULL) freeMagic(sname);
+		    return FALSE;
+		}
+		if (inref && (sname == NULL))
+		    sname = str;
+		else
+		    freeMagic(str);
+		break;
+
+	    case CALMA_PROPATTR:
+		READI2(attr);
+		(void) calmaSkipBytes(nbytes - CALMAHEADERLENGTH - 2);
+		break;
+
+	    case CALMA_PROPVALUE:
+		UNREADRH(nbytes, rtype);
+		if (!calmaReadStringRecord(CALMA_PROPVALUE, &str))
+		{
+		    if (sname != NULL) freeMagic(sname);
+		    return FALSE;
+		}
+		if (!inref || (sname == NULL))
+		{
+		    /* Information for the whole layout (not used) */
+		    freeMagic(str);
+		    break;
+		}
+
+		/* Split strings carry their own index and part number */
+		offset = 0;
+		if ((str[0] == '#') && (sscanf(str, "#%d,%d:%n", &index, &part,
+			    &offset) == 2) && (offset > 0))
+		{
+		    ccs = (CalmaContextString *)mallocMagic(sizeof(CalmaContextString));
+		    ccs->ccs_index = index;
+		    ccs->ccs_part = part;
+		    ccs->ccs_string = StrDup((char **)NULL, str + offset);
+		    freeMagic(str);
+		}
+		else
+		{
+		    ccs = (CalmaContextString *)mallocMagic(sizeof(CalmaContextString));
+		    ccs->ccs_index = attr;
+		    ccs->ccs_part = -1;
+		    ccs->ccs_string = str;
+		}
+		he = HashFind(&calmaContextHash, sname);
+		ccs->ccs_next = (CalmaContextString *)HashGetValue(he);
+		HashSetValue(he, (ClientData)ccs);
+		break;
+
+	    default:
+		(void) calmaSkipBytes(nbytes - CALMAHEADERLENGTH);
+		break;
+	}
+    }
+}
+
+/* qsort() comparison function for context strings:  sort by index, then by part */
+
+static int
+calmaContextCmp(
+    const void *a,
+    const void *b)
+{
+    const CalmaContextString *ca = *(CalmaContextString * const *)a;
+    const CalmaContextString *cb = *(CalmaContextString * const *)b;
+
+    if (ca->ccs_index != cb->ccs_index)
+	return (ca->ccs_index < cb->ccs_index) ? -1 : 1;
+    if (ca->ccs_part != cb->ccs_part)
+	return (ca->ccs_part < cb->ccs_part) ? -1 : 1;
+    return 0;
+}
+
+/* A growing string buffer for calmaApplyContext() */
+
+typedef struct
+{
+    char *cb_str;
+    int cb_len;
+    int cb_size;
+} CalmaBuffer;
+
+static void
+calmaBufAppend(
+    CalmaBuffer *cb,
+    const char *str,
+    int len)
+{
+    char *newstr;
+
+    if (cb->cb_len + len + 1 > cb->cb_size)
+    {
+	cb->cb_size = 2 * (cb->cb_len + len + 1);
+	newstr = (char *)mallocMagic(cb->cb_size);
+	if (cb->cb_len > 0) memcpy(newstr, cb->cb_str, cb->cb_len);
+	if (cb->cb_str != NULL) freeMagic(cb->cb_str);
+	cb->cb_str = newstr;
+    }
+    memcpy(cb->cb_str + cb->cb_len, str, len);
+    cb->cb_len += len;
+    cb->cb_str[cb->cb_len] = '\0';
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaBufAppendElement --
+ *
+ *	Append a string to a buffer as an element of a Tcl list:  separated
+ *	from any previous element by a space, and in braces if it is empty
+ *	or has characters special to Tcl (or with those characters escaped
+ *	by backslashes if it has braces or backslashes).
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Appends to the buffer.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+calmaBufAppendElement(
+    CalmaBuffer *cb,
+    const char *str)
+{
+    const char *special = " \t\n\"[]$;{}\\";
+    const char *p;
+    bool needquote = (*str == '\0') ? TRUE : FALSE;
+    bool hasbrace = FALSE;
+
+    for (p = str; *p; p++)
+    {
+	if (strchr(special, *p)) needquote = TRUE;
+	if ((*p == '{') || (*p == '}') || (*p == '\\')) hasbrace = TRUE;
+    }
+
+    if (cb->cb_len > 0) calmaBufAppend(cb, " ", 1);
+    if (!needquote)
+	calmaBufAppend(cb, str, strlen(str));
+    else if (!hasbrace)
+    {
+	calmaBufAppend(cb, "{", 1);
+	calmaBufAppend(cb, str, strlen(str));
+	calmaBufAppend(cb, "}", 1);
+    }
+    else
+    {
+	for (p = str; *p; p++)
+	{
+	    if (strchr(special, *p)) calmaBufAppend(cb, "\\", 1);
+	    calmaBufAppend(cb, p, 1);
+	}
+    }
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaContextValue --
+ *
+ *	Convert a value written by KLayout (tl::Variant::to_parsable_string())
+ *	to a plain string:  a quoted string loses its quotes and escapes,
+ *	a number loses its type prefix ("#", "#l", "#u", "#lu", "#ll", "##"),
+ *	and "nil" becomes an empty string.  Anything else (booleans "true"
+ *	and "false", lists, and so on) is copied as is.
+ *
+ * Results:
+ *	An allocated string.
+ *
+ * Side effects:
+ *	Allocates memory.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static char *
+calmaContextValue(
+    const char *value)
+{
+    char *result, *rp;
+    const char *p;
+    char quote;
+
+    if ((*value == '\'') || (*value == '"'))
+    {
+	quote = *value;
+	result = (char *)mallocMagic(strlen(value) + 1);
+	rp = result;
+	for (p = value + 1; *p && (*p != quote); p++)
+	{
+	    if ((*p == '\\') && (*(p + 1) != '\0'))
+	    {
+		p++;
+		if ((*p >= '0') && (*p <= '7'))
+		{
+		    int c = 0, n;
+		    for (n = 0; (n < 3) && (*p >= '0') && (*p <= '7'); n++, p++)
+			c = c * 8 + (*p - '0');
+		    p--;
+		    *rp++ = (char)c;
+		}
+		else if (*p == 'n') *rp++ = '\n';
+		else if (*p == 't') *rp++ = '\t';
+		else *rp++ = *p;
+	    }
+	    else
+		*rp++ = *p;
+	}
+	*rp = '\0';
+	return result;
+    }
+    if (*value == '#')
+    {
+	p = value + 1;
+	while ((*p == '#') || (*p == 'l') || (*p == 'u')) p++;
+	return StrDup((char **)NULL, p);
+    }
+    if (!strcmp(value, "nil"))
+	return StrDup((char **)NULL, "");
+    return StrDup((char **)NULL, value);
+}
+
+/* Set a string property on a cell (calmaApplyContext()) */
+
+static void
+calmaPutContextProp(
+    CellDef *def,
+    const char *name,
+    const char *value)
+{
+    PropertyRecord *proprec;
+    bool found;
+
+    /* Do not replace a property the cell already has */
+    DBPropGet(def, (char *)name, &found);
+    if (found) return;
+
+    proprec = (PropertyRecord *)mallocMagic(strPropertyRecordSize(strlen(value)));
+    proprec->prop_type = PROPERTY_TYPE_STRING;
+    proprec->prop_len = 1;
+    strcpy(proprec->prop_value.prop_string, value);
+    DBPropPut(def, (char *)name, proprec);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaApplyContext --
+ *
+ *	Decode the KLayout context strings read by calmaReadContextCell()
+ *	and set them as string properties of the cells they belong to,
+ *	using the names of the properties of magic's own generated cells:
+ *
+ *	    library	library name ("LIB=")
+ *	    gencell	PCell name ("PCELL=")
+ *	    parameters	PCell parameters ("P(name)=value") as a Tcl list
+ *			of names and values, with values converted by
+ *			calmaContextValue()
+ *
+ *	A KLayout PCell thus looks like a generated cell of a library
+ *	whose name is the KLayout library name.  Other strings (e.g.,
+ *	"CELL=" and "META(...)") are ignored.  A cell that already has
+ *	property "gencell" (e.g., written by magic into the GDS file) is
+ *	left unchanged, and no other property that a cell has is replaced.
+ *
+ * Notes:
+ *	Must be called before CIFReadCellCleanup(), which removes the
+ *	table of cells read.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Sets cell properties.  Frees the strings in calmaContextHash.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaApplyContext(void)
+{
+    HashSearch hs;
+    HashEntry *he;
+    CalmaContextString *ccs, **list;
+    CalmaBuffer whole, params;
+    CellDef *def;
+    char *str, *name, *value, *p;
+    int n, i, j;
+
+    HashStartSearch(&hs);
+    while ((he = HashNext(&calmaContextHash, &hs)) != NULL)
+    {
+	/* Sort the strings by index, then by part */
+	n = 0;
+	for (ccs = (CalmaContextString *)HashGetValue(he); ccs; ccs = ccs->ccs_next)
+	    n++;
+	list = (CalmaContextString **)mallocMagic(n * sizeof(CalmaContextString *));
+	n = 0;
+	for (ccs = (CalmaContextString *)HashGetValue(he); ccs; ccs = ccs->ccs_next)
+	    list[n++] = ccs;
+	qsort(list, n, sizeof(CalmaContextString *), calmaContextCmp);
+
+	def = calmaLookCell(he->h_key.h_name);
+
+	/* A cell that is already one of magic's generated cells (from	 */
+	/* properties that magic wrote into the GDS file) is left alone. */
+
+	if (def != NULL)
+	{
+	    bool found;
+	    DBPropGet(def, "gencell", &found);
+	    if (found) def = NULL;
+	}
+
+	params.cb_str = NULL;
+	params.cb_len = params.cb_size = 0;
+
+	for (i = 0; i < n; i = j)
+	{
+	    /* Join the parts of a split string */
+	    whole.cb_str = NULL;
+	    whole.cb_len = whole.cb_size = 0;
+	    for (j = i; (j < n) && (list[j]->ccs_index == list[i]->ccs_index); j++)
+		calmaBufAppend(&whole, list[j]->ccs_string,
+			strlen(list[j]->ccs_string));
+	    str = whole.cb_str;
+	    if ((def == NULL) || (str == NULL))
+	    {
+		if (str != NULL) freeMagic(str);
+		continue;
+	    }
+
+	    if (!strncmp(str, "LIB=", 4))
+		calmaPutContextProp(def, "library", str + 4);
+	    else if (!strncmp(str, "PCELL=", 6))
+		calmaPutContextProp(def, "gencell", str + 6);
+	    else if (!strncmp(str, "P(", 2))
+	    {
+		/* Parameter name, which may be quoted */
+		p = str + 2;
+		if ((*p == '\'') || (*p == '"'))
+		{
+		    char quote = *p++;
+		    name = p;
+		    while (*p && (*p != quote))
+		    {
+			if ((*p == '\\') && (*(p + 1) != '\0')) p++;
+			p++;
+		    }
+		}
+		else
+		{
+		    name = p;
+		    while (*p && (*p != ')')) p++;
+		}
+		if (*p == '\0')
+		{
+		    freeMagic(str);
+		    continue;
+		}
+		*p++ = '\0';
+		while (*p && (*p != '=')) p++;
+		if (*p == '=') p++;
+		value = calmaContextValue(p);
+		calmaBufAppendElement(&params, name);
+		calmaBufAppendElement(&params, value);
+		freeMagic(value);
+	    }
+	    freeMagic(str);
+	}
+	if ((def != NULL) && (params.cb_str != NULL))
+	    calmaPutContextProp(def, "parameters", params.cb_str);
+	if (params.cb_str != NULL) freeMagic(params.cb_str);
+
+	for (i = 0; i < n; i++)
+	{
+	    freeMagic(list[i]->ccs_string);
+	    freeMagic((char *)list[i]);
+	}
+	freeMagic((char *)list);
+	HashSetValue(he, (ClientData)NULL);
+    }
+}
+
+/* End of KLayout compatibility code */
 
 /*
  * ----------------------------------------------------------------------------

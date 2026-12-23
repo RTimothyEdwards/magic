@@ -97,16 +97,20 @@ ExtResisForDef(celldef, resisdata)
     ResConnect *sptr, *snext;
     ResExtNode  *node;
     int                result, idx, i;
-    char       *devname;
-    bool	propfound = FALSE;
+    char       *devname, *devstring;
 
-    /* Check if this subcell uses the "device" property, in which
-     * case it should be assumed that all parasitics are taken care
-     * of in the device model and the subcell should remain untouched
-     * by "extresist".
+    /* Check if this subcell represents a device (by the "device"
+     * property or a gencell extraction procedure), in which case it
+     * should be assumed that all parasitics are taken care of in the
+     * device model and the subcell should remain untouched by
+     * "extresist".
      */
-    DBPropGet(celldef, "device", &propfound);
-    if (propfound) return;
+    devstring = ExtGetDeviceString(celldef);
+    if (devstring != NULL)
+    {
+	freeMagic(devstring);
+	return;
+    }
 
     ResRDevList = NULL;
     ResOriginalNodes = NULL;

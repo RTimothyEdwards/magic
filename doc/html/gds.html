@@ -38,6 +38,7 @@ Read GDSII input or generate GDSII output.
 		 If <I>file</I> does not have a file extension, then <B>magic</B>
 		 searches for a file named <I>file</I>, <I>file</I>.gds,
 		 <I>file</I>.gds2, or <I>file</I>.strm.<P>
+
 	    <DT> <B>warning</B> [<I>option</I>]
 	    <DD> Set warning information level.  "<I>option</I>" may be one
 		 of the following:
@@ -216,12 +217,10 @@ Read GDSII input or generate GDSII output.
 		 GDS file is copied whole into the output by <B>gds write</B>
 		 (a cell with property <B>GDS_FILE</B> and with
 		 <B>GDS_START</B> set to <B>0</B>, as for a black-box cell;
-		 see the <B>property</B> command).  Instances of a stripped cell are not
-		 removed;  on input they refer to an empty cell.  The top
-		 level cell of a GDS file copied into the output is never
-		 stripped.  This can be used to remove metadata cells such
-		 as the <B>$$$CONTEXT_INFO$$$</B> cell written by KLayout,
-		 using, for example, <B>gds stripglob {*CONTEXT_INFO*}</B>.
+		 see the <B>property</B> command).  Instances of a stripped
+		 cell are not removed;  on input they refer to an empty cell.
+		 The top level cell of a GDS file copied into the output is
+		 never stripped.
 		 The arguments are handled as for <B>flatglob</B>:  each call
 		 with <I>string</I> adds a pattern, <B>none</B> removes all
 		 patterns, and no argument returns the list of patterns.
@@ -365,6 +364,30 @@ Read GDSII input or generate GDSII output.
       <B>gds</B> is implemented as a built-in function in <B>magic</B>.
       The <B>calma</B> command is an alias for <B>gds</B> and is
       exactly equivalent.
+   </BLOCKQUOTE>
+
+<H3>Klayout compatibility:</H3>
+   <BLOCKQUOTE>
+	 A GDS file written by KLayout may begin with a structure
+	 named <B>$$$CONTEXT_INFO$$$</B>, in which KLayout saves
+	 the library and PCell information of library cells and
+	 PCell variants.  This structure is not read as a cell.
+	 Instead, each PCell variant it names is given the
+	 properties that magic uses for its own generated devices:
+	 <B>library</B> (the KLayout library name),
+	 <B>gencell</B> (the PCell name), and <B>parameters</B>
+	 (the PCell parameters, as a list of names and values,
+	 without KLayout's type markers;  e.g., <B>'10.0u'</B>
+	 becomes <B>10.0u</B> and <B>#l2</B> becomes <B>2</B>).
+	 Library cells are given only the <B>library</B> property.
+	 A cell that already has a <B>gencell</B> property (from
+	 properties written by magic into the GDS file) is left
+	 unchanged.  A PDK can then support the PCells of a KLayout
+	 library as generated devices in a namespace of the same
+	 name;  in particular, a procedure
+	 <I>library</I><B>::</B><I>gencell</I><B>_extract</B>
+	 lets the cells be extracted as devices (see the
+	 <B>device</B> property in the <B>property</B> command).<P>
    </BLOCKQUOTE>
 
 <H3>Limitations and Bugs:</H3>

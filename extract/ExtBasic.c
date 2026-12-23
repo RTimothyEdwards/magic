@@ -158,7 +158,8 @@ int extSpecialPerimFunc();
 
 void extFindDuplicateLabels();
 void extOutputDevices();
-void extOutputParameters();
+void extOutputParameters(CellDef *def, TransRegion *transList,
+	char *devstring, FILE *outFile);
 void extTransOutTerminal();
 void extTransBad();
 
@@ -181,6 +182,105 @@ extFoundFunc(tile, dinfo, cxp)
 {
     CellDef *def = (CellDef *)cxp->tc_filter->tf_arg;
     return (def == cxp->tc_scx->scx_use->cu_def) ? 0 : 1;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * ExtGetDeviceString --
+ *
+ *	Find whether a cell represents a single device, and if so, get
+ *	the description of the device as it is written into the .ext
+ *	file following the keyword "device" (a device class, a model
+ *	name, four coordinates, and the rest of the record in the units
+ *	of the .ext file, or "primitive" followed by parameters).
+ *
+ *	If the cell has property "gencell" (and "library", which defaults
+ *	to "toolkit"), and the Tcl procedure
+ *
+ *		${library}::${gencell}_extract {parameters}
+ *
+ *	exists, then it is called with the value of the cell's property
+ *	"parameters" (or an empty list), and its result is the device
+ *	description.  Otherwise, or if the procedure returns an empty
+ *	string or an error, the value of the cell's property "device" is
+ *	used, if it has one.
+ *
+ * Results:
+ *	An allocated string (which the caller must free), or NULL if
+ *	the cell does not represent a device.
+ *
+ * Side effects:
+ *	Whatever the Tcl procedure does.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+char *
+ExtGetDeviceString(
+    CellDef *def)
+{
+    char *propptr;
+    bool propfound;
+
+#ifdef MAGIC_WRAPPER
+    char *gencell, *library, *params, *procname, *result;
+    Tcl_CmdInfo cmdinfo;
+    Tcl_Obj *objv[2];
+    int status;
+
+    /* See if the cell is a "gencell", and if so, check if it has
+     * a corresponding "extract" Tcl procedure.  If it does, the
+     * procedure is used to define how the device is extracted.
+     */
+
+    gencell = DBPropGetString(def, "gencell", &propfound);
+    if (propfound && (gencell != NULL) && (*gencell != '\0'))
+    {
+	library = DBPropGetString(def, "library", &propfound);
+	if (!propfound || (library == NULL) || (*library == '\0'))
+	    library = "toolkit";
+	procname = mallocMagic(strlen(library) + strlen(gencell) + 13);
+	sprintf(procname, "::%s::%s_extract", library, gencell);
+
+	if (Tcl_GetCommandInfo(magicinterp, procname, &cmdinfo))
+	{
+	    params = DBPropGetString(def, "parameters", &propfound);
+	    if (!propfound || (params == NULL)) params = "";
+
+	    objv[0] = Tcl_NewStringObj(procname, -1);
+	    objv[1] = Tcl_NewStringObj(params, -1);
+	    Tcl_IncrRefCount(objv[0]);
+	    Tcl_IncrRefCount(objv[1]);
+	    status = Tcl_EvalObjv(magicinterp, 2, objv, TCL_EVAL_GLOBAL);
+	    Tcl_DecrRefCount(objv[0]);
+	    Tcl_DecrRefCount(objv[1]);
+
+	    result = (char *)Tcl_GetStringResult(magicinterp);
+	    if (status != TCL_OK)
+		TxError("Extract error:  %s failed for cell %s: %s\n",
+			procname + 2, def->cd_name, result);
+	    else
+	    {
+		while (isspace(*result)) result++;
+		if (*result != '\0')
+		{
+		    result = StrDup((char **)NULL, result);
+		    Tcl_ResetResult(magicinterp);
+		    freeMagic(procname);
+		    return result;
+		}
+	    }
+	    Tcl_ResetResult(magicinterp);
+	}
+	freeMagic(procname);
+    }
+#endif
+
+    propptr = DBPropGetString(def, "device", &propfound);
+    if (propfound && (propptr != NULL))
+	return StrDup((char **)NULL, propptr);
+    return NULL;
 }
 
 /*
@@ -329,8 +429,11 @@ extBasic(def, outFile)
 		extRelocateSubstrateCoupling(&extCoupleHash, glob_subsnode);
     }
 
-    /* Check for "device", as it modifies handling of parasitics */
-    propptr = DBPropGetString(def, "device", &propfound);
+    /* Check for a device declared by the cell's "gencell" extraction	*/
+    /* procedure or "device" property, as it modifies handling of	*/
+    /* parasitics.							*/
+    propptr = ExtGetDeviceString(def);
+    propfound = (propptr != NULL);
     if (propfound)
     {
 	/* Remove parasitics from local nodes */
@@ -352,7 +455,7 @@ extBasic(def, outFile)
     /* This includes devices specified with the "device" parameter.	*/
 
     if (!SigInterruptPending)
-	extOutputParameters(def, transList, outFile);
+	extOutputParameters(def, transList, propptr, outFile);
 
     if (isabstract) fprintf(outFile, "abstract\n");
 
@@ -386,7 +489,7 @@ extBasic(def, outFile)
 
 	else if (propfound)
 	{
-	    /* Sanity checking on syntax of property line.  The	*/
+	    /* Sanity checking on syntax of device string.  The	*/
 	    /* model name is replaced by the name of a matching	*/
 	    /* device record;  the rest is output verbatim.		*/
 	    propvalue = StrDup((char **)NULL, propptr);
@@ -395,8 +498,8 @@ extBasic(def, outFile)
 	    devidx = Lookup(token, extDevTable);
 	    if (devidx < 0)
 	    {
-		TxError("Extract error:  \"device\" property has unknown "
-				"device type: %s\n", token);
+		TxError("Extract error:  Device declared by cell %s has "
+				"unknown device type: %s\n", def->cd_name, token);
 		propfound = FALSE;
 	    }
 	    if (propfound)
@@ -478,8 +581,9 @@ extBasic(def, outFile)
 	    }
 	    else if (devidx >= 0)
 	    {
-		TxError("Extract error:  \"device %s\" property syntax"
-				" error\n", extDevTable[devidx]);
+		TxError("Extract error:  Device \"%s\" declared by cell %s"
+				" has a syntax error\n", extDevTable[devidx],
+				def->cd_name);
 	    }
 	    if (modelname) freeMagic(modelname);
 	    if (propvalue) freeMagic(propvalue);
@@ -492,6 +596,7 @@ extBasic(def, outFile)
     /* Clean up */
     if (coupleInitialized)
 	extCapHashKill(&extCoupleHash);
+    if (propptr != NULL) freeMagic(propptr);
 
     ExtFreeLabRegions((LabRegion *) transList);
     return (nodeList);
@@ -1621,17 +1726,19 @@ extSeparateBounds(nterm)
  */
 
 void
-extOutputParameters(def, transList, outFile)
-    CellDef *def;		/* Cell being extracted */
-    TransRegion *transList;	/* Transistor regions built up in first pass */
-    FILE *outFile;		/* Output file */
+extOutputParameters(
+    CellDef *def,		/* Cell being extracted */
+    TransRegion *transList,	/* Transistor regions built up in first pass */
+    char *devstring,		/* Device declared by the cell (see
+				 * ExtGetDeviceString()), or NULL
+				 */
+    FILE *outFile)		/* Output file */
 {
     ParamList *plist;
     TransRegion *reg;
     TileType t;
     TileTypeBitMask tmask;
     ExtDevice *devptr;
-    bool propfound = FALSE;
     char *propptr;
 
     TTMaskZero(&tmask);
@@ -1644,12 +1751,12 @@ extOutputParameters(def, transList, outFile)
 	TTMaskSetType(&tmask, loctype & TT_LEFTMASK);
     }
 
-    /* Check for the presence of property "device" followed by a device type
-     * and device name, and if detected, add the type corresponding to the
+    /* Check for a device declared by the cell (a device type followed by
+     * a device name), and if found, add the type corresponding to the
      * device name to the mask so it gets handled, too.
      */
-    propptr = DBPropGetString(def, "device", &propfound);
-    if (propfound)
+    propptr = devstring;
+    if (propptr != NULL)
     {
 	char *devname;
 	devname = propptr;

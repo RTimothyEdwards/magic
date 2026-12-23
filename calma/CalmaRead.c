@@ -153,7 +153,13 @@ HashTable calmaLayerHash;
  * in this file.  Indexed by cell def name.
  */
 HashTable calmaDefInitHash;
-HashTable calmaPropReadHash;	/* Cells given string properties (calmaApplyProperties) */
+
+/* Hash table of cells given string properties (calmaApplyProperties) */
+HashTable calmaPropReadHash;
+
+/* Hash table of KLayout context strings by cell (calmaReadContextCell) */
+/* (KLayout compatibility code) */
+HashTable calmaContextHash;
 
 /* Common stuff to ignore */
 const int calmaElementIgnore[] = { CALMA_ELFLAGS, CALMA_PLEX, -1 };
@@ -228,6 +234,7 @@ CalmaReadFile(
 
     HashInit(&calmaDefInitHash, 32, 0);
     HashInit(&calmaPropReadHash, 32, HT_WORDKEYS);
+    HashInit(&calmaContextHash, 32, HT_STRINGKEYS);
     calmaLApresent = FALSE;
     calmaInputFile = file;
 
@@ -315,16 +322,23 @@ done:
 	freeMagic(libname);
     }
 
+    /* Apply library and PCell information saved by KLayout to the	*/
+    /* cells it names.  This must be done before the cell table is	*/
+    /* removed by CIFReadCellCleanup().					*/
+    calmaApplyContext();
+
     CIFReadCellCleanup(FILE_CALMA);
 
     /* Cells read in read-only mode get a timestamp computed from	*/
     /* the GDS contents, unless "gds datestamp" specified a value.	*/
+
     if (CalmaReadOnly && !SigInterruptPending &&
 		((CalmaDateStamp == NULL) || (*CalmaDateStamp == (time_t)0)))
 	calmaHashStamps(file);
 
     HashKill(&calmaDefInitHash);
     HashKill(&calmaPropReadHash);
+    HashKill(&calmaContextHash);
     UndoEnable();
 
     if (calmaErrorFile != NULL)

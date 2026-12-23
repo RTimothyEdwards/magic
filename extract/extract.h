@@ -107,6 +107,7 @@ extern void ExtPrintPath();
 extern void ExtRevertSubstrate();
 extern int ExtNameConnectMode(void);
 extern Plane *ExtCell();
+extern char *ExtGetDeviceString(CellDef *def);
 extern void ExtractOneCell();
 
 extern int ExtGetGateTypesMask();
