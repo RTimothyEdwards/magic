@@ -1574,12 +1574,17 @@ calmaPutContextProp(
  *
  * Side effects:
  *	Sets cell properties.  Frees the strings in calmaContextHash.
+ *	Returns in *namesp an allocated list of the names of the cells
+ *	given property "gencell", and their number in *countp, for
+ *	calmaImportContext().
  *
  * ----------------------------------------------------------------------------
  */
 
 void
-calmaApplyContext(void)
+calmaApplyContext(
+    char ***namesp,
+    int *countp)
 {
     HashSearch hs;
     HashEntry *he;
@@ -1587,7 +1592,9 @@ calmaApplyContext(void)
     CalmaBuffer whole, params;
     CellDef *def;
     char *str, *name, *value, *p;
-    int n, i, j;
+    char **names = NULL;
+    int n, i, j, count = 0, size = 0;
+    bool ispcell;
 
     HashStartSearch(&hs);
     while ((he = HashNext(&calmaContextHash, &hs)) != NULL)
@@ -1616,6 +1623,7 @@ calmaApplyContext(void)
 
 	params.cb_str = NULL;
 	params.cb_len = params.cb_size = 0;
+	ispcell = FALSE;
 
 	for (i = 0; i < n; i = j)
 	{
@@ -1635,7 +1643,10 @@ calmaApplyContext(void)
 	    if (!strncmp(str, "LIB=", 4))
 		calmaPutContextProp(def, "library", str + 4);
 	    else if (!strncmp(str, "PCELL=", 6))
+	    {
 		calmaPutContextProp(def, "gencell", str + 6);
+		ispcell = TRUE;
+	    }
 	    else if (!strncmp(str, "P(", 2))
 	    {
 		/* Parameter name, which may be quoted */
@@ -1674,6 +1685,24 @@ calmaApplyContext(void)
 	    calmaPutContextProp(def, "parameters", params.cb_str);
 	if (params.cb_str != NULL) freeMagic(params.cb_str);
 
+	/* Remember the PCell variants for calmaImportContext() */
+	if ((def != NULL) && ispcell)
+	{
+	    if (count == size)
+	    {
+		char **newnames;
+		size = (size == 0) ? 8 : size * 2;
+		newnames = (char **)mallocMagic(size * sizeof(char *));
+		if (count > 0)
+		{
+		    memcpy(newnames, names, count * sizeof(char *));
+		    freeMagic((char *)names);
+		}
+		names = newnames;
+	    }
+	    names[count++] = StrDup((char **)NULL, def->cd_name);
+	}
+
 	for (i = 0; i < n; i++)
 	{
 	    freeMagic(list[i]->ccs_string);
@@ -1682,6 +1711,8 @@ calmaApplyContext(void)
 	freeMagic((char *)list);
 	HashSetValue(he, (ClientData)NULL);
     }
+    *namesp = names;
+    *countp = count;
 }
 
 /* End of KLayout compatibility code */

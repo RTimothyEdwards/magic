@@ -41,28 +41,39 @@
 # device parameters.  The fourth checks the parameters for
 # legal values.  The fifth draws the device.
 #
-# A toolkit may also supply an optional procedure:
+# A toolkit may also supply two optional procedures:
 #
 # 6. ${library}::${gencell_type}_extract {parameters}
+# 7. ${library}::${gencell_type}_import  {parameters}
 #
-# which, if it exists, is called by the extractor with the
-# gencell's parameters, and returns the device record to write
-# into the cell's .ext file (the text that follows "device",
-# in the same form as the value of the "device" property).  If
-# it does not exist or returns an empty string, the "device"
-# property is used, if the cell has one.  The procedure does not
-# need the other five procedures;  this allows cells made by
-# another tool, such as KLayout PCells read from GDS (which are
-# given properties "library", "gencell", and "parameters"), to
-# be extracted as devices.
+# If the "_extract" procedure exists, is called by the extractor with the
+# gencell's parameters, and returns the device record to write into the
+# cell's .ext file (the text that follows "device", in the same form as
+# the value of the "device" property).  If it does not exist or returns
+# an empty string, the "device" property is used, if the cell has one.
+# The procedure does not need the other five procedures;  this allows cells
+# made by another tool, such as KLayout PCells read from GDS (which are
+# given properties "library", "gencell", and "parameters"), to be extracted
+# as devices.  Note that for a magic gencell, either the extraction
+# procedure can be defined, or else the gencell's "_draw" routine can add
+# a "device" property that tells magic how to write the device.  In the case
+# where the "device" line may contain magic internal units, the "_extract"
+# method is preferred, as it can obtain the output scale in effect at the
+# time the .ext file is written.
+#
+# The "_import" procedure is specifically a KLayout compatibility method and
+# is called (by magic::gencell_import) for each such KLayout PCell cell
+# after a GDS file is read, with the cell as the edit cell and the box on
+# its bounding box.  It can modify the cell as needed to be used as a
+# gencell;  e.g., add port labels that KLayout does not write.  Its return
+# value is ignored.
 #
 # If "library" is not specified then it defaults to "toolkit".
-# Otherwise, where specified, the name "gencell_fullname"
-# is equivalent to "${library}::${gencell_type}"
+# Otherwise, where specified, the name "gencell_fullname" is equivalent to
+# "${library}::${gencell_type}"
 #
-# Each gencell is defined by cell properties as created by
-# the "cellname property" command.  Specific properties used
-# by the toolkit are:
+# Each gencell is defined by cell properties as created by the "cellname
+# property" command.  Specific properties used by the toolkit are:
 #
 # library    --- name of library (see above, default "toolkit")
 # gencell    --- base name of gencell (gencell_type, above)
@@ -1222,6 +1233,45 @@ proc magic::get_gencell_hash {parameters} {
 #   Don't rely on pushbox/popbox since we don't know what
 #   the drawing routine is going to do to the stack!
 #-------------------------------------------------------------
+
+#-------------------------------------------------------------
+# gencell_import ---
+#
+# Called by "gds read" for each cell read from a GDS file that
+# was given properties "library", "gencell", and "parameters"
+# from the PCell information saved by KLayout.  If procedure
+# ${library}::${gencell_type}_import exists, then call it with
+# the cell's parameters, with the cell as the edit cell and
+# the box on the cell's bounding box.
+#-------------------------------------------------------------
+
+proc magic::gencell_import {cellname} {
+    set library [cellname list property $cellname library]
+    set gencell_type [cellname list property $cellname gencell]
+    set parameters [cellname list property $cellname parameters]
+    if {$library == {} || $gencell_type == {}} {return}
+    if {[info commands ::${library}::${gencell_type}_import] == {}} {return}
+
+    suspendall
+    set curunits [units]
+    units internal
+    if {[box exists]} {set savebox [box values]} else {set savebox {}}
+    magic::pushstack $cellname
+    # Put the box on the cell (it may still be in the previous cell)
+    select top cell
+    select clear
+    if {[catch {${library}::${gencell_type}_import $parameters} importerr]} {
+	puts stderr "Error in ${library}::${gencell_type}_import for cell $cellname: $importerr"
+    }
+    select clear
+    magic::popstack
+    units internal
+    if {$savebox != {}} {
+	box values {*}$savebox
+    }
+    units {*}$curunits
+    resumeall
+}
 
 proc magic::gencell_create {gencell_type library parameters {orient 0}} {
     global Opts

@@ -837,7 +837,7 @@ efBuildDeviceParams(name, argc, argv)
     char *argv[];
 {
     HashEntry *he;
-    DevParam *plist = NULL, *newparm;
+    DevParam *plist = NULL, *newparm, **ptail;
     char *pptr;
     int n;
 
@@ -845,7 +845,9 @@ efBuildDeviceParams(name, argc, argv)
     plist = (DevParam *)HashGetValue(he);
     if (plist != NULL) return;			/* Already got one! */
 
-    /* Parse arguments for each parameter */
+    /* Parse arguments for each parameter.  Parameters are kept in	*/
+    /* the order given, so that they are output in that order.	*/
+    ptail = &plist;
     for (n = 0; n < argc; n++)
     {
 	char *mult, *offset;
@@ -903,8 +905,9 @@ efBuildDeviceParams(name, argc, argv)
 	}
 	else
 	    newparm->parm_name = StrDup((char **)NULL, pptr + 1);
-	newparm->parm_next = plist;
-	plist = newparm;
+	newparm->parm_next = NULL;
+	*ptail = newparm;
+	ptail = &newparm->parm_next;
     }
     HashSetValue(he, (char *)plist);
 }
@@ -949,7 +952,7 @@ efBuildDevice(
     HashEntry *he;
     DevTerm *term;
     Dev *newdev, devtmp;
-    DevParam *newparm, *devp, *sparm;
+    DevParam *newparm, *devp, *sparm, **paramtail;
     TileType ttype;
     int dev_type;
     char ptype, *pptr, **av;
@@ -968,6 +971,7 @@ efBuildDevice(
     devtmp.dev_length = 0;
     devtmp.dev_width = 0;
     devtmp.dev_params = NULL;
+    paramtail = &devtmp.dev_params;	/* Keep parameters in the order given */
 
     termstart = 1;	/* Start of terminal list in argv[]; this is a default
 			 * value if none of the cases below applies.  The value
@@ -1038,8 +1042,9 @@ efBuildDevice(
 	    /* (parm_type and parm_scale records are not used) */
 	    newparm = (DevParam *)mallocMagic(sizeof(DevParam));
 	    newparm->parm_name = StrDup((char **)NULL, argv[termstart]);
-	    newparm->parm_next = devtmp.dev_params;
-	    devtmp.dev_params = newparm;
+	    newparm->parm_next = NULL;
+	    *paramtail = newparm;
+	    paramtail = &newparm->parm_next;
 	    termstart++;
 	    continue;
 	}
@@ -1096,8 +1101,9 @@ efBuildDevice(
 			/* Copy the whole string into dev_params */
 			newparm = (DevParam *)mallocMagic(sizeof(DevParam));
 			newparm->parm_name = StrDup((char **)NULL, argv[termstart]);
-			newparm->parm_next = devtmp.dev_params;
-			devtmp.dev_params = newparm;
+			newparm->parm_next = NULL;
+			*paramtail = newparm;
+			paramtail = &newparm->parm_next;
 		    }
 		}
 		break;
@@ -1121,8 +1127,9 @@ efBuildDevice(
 			/* Copy the whole string into dev_params */
 			newparm = (DevParam *)mallocMagic(sizeof(DevParam));
 			newparm->parm_name = StrDup((char **)NULL, argv[termstart]);
-			newparm->parm_next = devtmp.dev_params;
-			devtmp.dev_params = newparm;
+			newparm->parm_next = NULL;
+			*paramtail = newparm;
+			paramtail = &newparm->parm_next;
 		    }
 		}
 		break;

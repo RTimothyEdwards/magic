@@ -188,6 +188,8 @@ CalmaReadFile(
 {
     int k, version;
     char *libname = NULL, *libnameptr = NULL;
+    char **ctxnames = NULL;	/* PCell variants read from KLayout context */
+    int ctxcount = 0;
     MagWindow *mw;
     static const int hdrSkip[] = { CALMA_FORMAT, CALMA_MASK, CALMA_ENDMASKS,
 					 CALMA_REFLIBS, CALMA_FONTS, CALMA_ATTRTABLE,
@@ -325,7 +327,7 @@ done:
     /* Apply library and PCell information saved by KLayout to the	*/
     /* cells it names.  This must be done before the cell table is	*/
     /* removed by CIFReadCellCleanup().					*/
-    calmaApplyContext();
+    calmaApplyContext(&ctxnames, &ctxcount);
 
     CIFReadCellCleanup(FILE_CALMA);
 
@@ -341,11 +343,74 @@ done:
     HashKill(&calmaContextHash);
     UndoEnable();
 
+    /* Let the PDK process the KLayout PCell variants */
+    calmaImportContext(ctxnames, ctxcount);
+
     if (calmaErrorFile != NULL)
     {
 	fclose(calmaErrorFile);
 	calmaErrorFile = NULL;
     }
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaImportContext --
+ *
+ *	For each PCell variant given the properties of a generated cell
+ *	from KLayout context information by calmaApplyContext(), call the
+ *	Tcl procedure "magic::gencell_import" (defined by the toolkit) with
+ *	the cell name, if the procedure exists.  It calls the PDK's
+ *	procedure ${library}::${gencell}_import, if any, with the cell as
+ *	the edit cell (e.g., to add the port labels that KLayout does not
+ *	write).  Cells that no longer exist (e.g., flattened on input) are
+ *	skipped.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Whatever the Tcl procedures do.  Frees the list of names.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaImportContext(
+    char **names,
+    int count)
+{
+    int i;
+#ifdef MAGIC_WRAPPER
+    Tcl_CmdInfo cmdinfo;
+    Tcl_Obj *objv[2];
+    bool hasproc;
+
+    hasproc = (count > 0) && Tcl_GetCommandInfo(magicinterp,
+		"magic::gencell_import", &cmdinfo);
+#endif
+
+    for (i = 0; i < count; i++)
+    {
+#ifdef MAGIC_WRAPPER
+	if (hasproc && (DBCellLookDef(names[i]) != NULL))
+	{
+	    objv[0] = Tcl_NewStringObj("magic::gencell_import", -1);
+	    objv[1] = Tcl_NewStringObj(names[i], -1);
+	    Tcl_IncrRefCount(objv[0]);
+	    Tcl_IncrRefCount(objv[1]);
+	    if (Tcl_EvalObjv(magicinterp, 2, objv, TCL_EVAL_GLOBAL) != TCL_OK)
+		TxError("Error importing cell %s: %s\n", names[i],
+			Tcl_GetStringResult(magicinterp));
+	    Tcl_DecrRefCount(objv[0]);
+	    Tcl_DecrRefCount(objv[1]);
+	    Tcl_ResetResult(magicinterp);
+	}
+#endif
+	freeMagic(names[i]);
+    }
+    if (names != NULL) freeMagic((char *)names);
 }
 
 /*

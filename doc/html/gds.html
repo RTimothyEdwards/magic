@@ -387,7 +387,15 @@ Read GDSII input or generate GDSII output.
 	 name;  in particular, a procedure
 	 <I>library</I><B>::</B><I>gencell</I><B>_extract</B>
 	 lets the cells be extracted as devices (see the
-	 <B>device</B> property in the <B>property</B> command).<P>
+	 <B>device</B> property in the <B>property</B> command). <P>
+
+	 After the file is read, for each PCell variant, if a
+	 procedure <I>library</I><B>::</B><I>gencell</I><B>_import</B>
+	 exists, it is called with the cell's parameters, with the
+	 cell as the edit cell and the box on the cell's bounding box.
+	 The procedure can then modify the cell as needed;  for example,
+	 it can add port labels that KLayout does not write, so that the
+	 <B>_extract</B> procedure can name the device's terminals.
    </BLOCKQUOTE>
 
 <H3>Limitations and Bugs:</H3>

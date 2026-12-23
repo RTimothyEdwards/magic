@@ -262,7 +262,8 @@ extern void calmaApplyProperties(CellDef *def, char *sname, CalmaPropRead *list)
 
 extern HashTable calmaContextHash;
 extern bool calmaReadContextCell(void);
-extern void calmaApplyContext(void);
+extern void calmaApplyContext(char ***namesp, int *countp);
+extern void calmaImportContext(char **names, int count);
 
 extern const char *calmaRecordName(int rtype);
 extern void calmaSkipSet(const int *skipwhat);
