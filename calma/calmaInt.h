@@ -263,6 +263,7 @@ extern void calmaApplyProperties(CellDef *def, char *sname, CalmaPropRead *list)
 extern HashTable calmaContextHash;
 extern bool calmaReadContextCell(void);
 extern void calmaApplyContext(char ***namesp, int *countp);
+extern void calmaRenamePCell(CellDef *def);
 extern void calmaImportContext(char **names, int count);
 
 extern const char *calmaRecordName(int rtype);

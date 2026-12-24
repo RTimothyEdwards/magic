@@ -1547,6 +1547,79 @@ calmaPutContextProp(
 /*
  * ----------------------------------------------------------------------------
  *
+ * calmaRenamePCell --
+ *
+ *	Rename a KLayout PCell variant whose cell name is the same as its
+ *	PCell (device) name.  KLayout gives the first variant of a PCell
+ *	the PCell's own name and the following variants the suffixes "$1",
+ *	"$2", etc., so the first variant is given the suffix "$0" (or the
+ *	first unused suffix "$n" if that name is taken).  This matches
+ *	magic's own generated cells, whose names are the device name plus
+ *	a suffix.
+ *
+ *	In read-only mode ("gds readonly true"), the structures of the
+ *	parents of the cell are copied from the GDS file on output and
+ *	refer to the cell by its old name, so the parents are made
+ *	ordinary (not read-only) cells and are written from magic's
+ *	database.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Renames the cell.  May remove properties GDS_FILE, GDS_START, and
+ *	GDS_END from its parents.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaRenamePCell(
+    CellDef *def)
+{
+    CellUse *use;
+    CellDef *parent;
+    char *oldname, *newname;
+    int n;
+    bool found;
+
+    oldname = StrDup((char **)NULL, def->cd_name);
+    newname = (char *)mallocMagic(strlen(oldname) + 16);
+    for (n = 0; ; n++)
+    {
+	sprintf(newname, "%s$%d", oldname, n);
+	if (DBCellLookDef(newname) == NULL) break;
+    }
+
+    if (DBCellRenameDef(def, newname))
+    {
+	TxPrintf("Cell \"%s\" has the name of its PCell;  renamed to \"%s\".\n",
+		oldname, newname);
+
+	for (use = def->cd_parents; use; use = use->cu_nextuse)
+	{
+	    parent = use->cu_parent;
+	    if (parent == NULL) continue;
+	    DBPropGet(parent, "GDS_FILE", &found);
+	    if (!found) continue;
+
+	    /* Note that clearing GDS_FILE also clears CDVENDORGDS */
+	    DBPropPut(parent, "GDS_FILE", NULL);
+	    DBPropGet(parent, "GDS_START", &found);
+	    if (found) DBPropPut(parent, "GDS_START", NULL);
+	    DBPropGet(parent, "GDS_END", &found);
+	    if (found) DBPropPut(parent, "GDS_END", NULL);
+	    DBPropGet(parent, "GDS_BEGIN", &found);
+	    if (found) DBPropPut(parent, "GDS_BEGIN", NULL);
+	}
+    }
+    freeMagic(newname);
+    freeMagic(oldname);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
  * calmaApplyContext --
  *
  *	Decode the KLayout context strings read by calmaReadContextCell()
@@ -1592,9 +1665,8 @@ calmaApplyContext(
     CalmaBuffer whole, params;
     CellDef *def;
     char *str, *name, *value, *p;
-    char **names = NULL;
+    char **names = NULL, *pcellname;
     int n, i, j, count = 0, size = 0;
-    bool ispcell;
 
     HashStartSearch(&hs);
     while ((he = HashNext(&calmaContextHash, &hs)) != NULL)
@@ -1623,7 +1695,7 @@ calmaApplyContext(
 
 	params.cb_str = NULL;
 	params.cb_len = params.cb_size = 0;
-	ispcell = FALSE;
+	pcellname = NULL;
 
 	for (i = 0; i < n; i = j)
 	{
@@ -1645,7 +1717,8 @@ calmaApplyContext(
 	    else if (!strncmp(str, "PCELL=", 6))
 	    {
 		calmaPutContextProp(def, "gencell", str + 6);
-		ispcell = TRUE;
+		if (pcellname == NULL)
+		    pcellname = StrDup((char **)NULL, str + 6);
 	    }
 	    else if (!strncmp(str, "P(", 2))
 	    {
@@ -1685,8 +1758,14 @@ calmaApplyContext(
 	    calmaPutContextProp(def, "parameters", params.cb_str);
 	if (params.cb_str != NULL) freeMagic(params.cb_str);
 
+	/* KLayout names the first variant of a PCell after the PCell	*/
+	/* itself, which would make the netlist subcircuit call itself.	*/
+	if ((def != NULL) && (pcellname != NULL)
+		&& !strcmp(def->cd_name, pcellname))
+	    calmaRenamePCell(def);
+
 	/* Remember the PCell variants for calmaImportContext() */
-	if ((def != NULL) && ispcell)
+	if ((def != NULL) && (pcellname != NULL))
 	{
 	    if (count == size)
 	    {
@@ -1702,6 +1781,7 @@ calmaApplyContext(
 	    }
 	    names[count++] = StrDup((char **)NULL, def->cd_name);
 	}
+	if (pcellname != NULL) freeMagic(pcellname);
 
 	for (i = 0; i < n; i++)
 	{

@@ -389,6 +389,17 @@ Read GDSII input or generate GDSII output.
 	 lets the cells be extracted as devices (see the
 	 <B>device</B> property in the <B>property</B> command). <P>
 
+	 KLayout names the first variant of a PCell after the PCell
+	 itself (e.g., cell <B>cap_cmomi</B> for PCell
+	 <B>cap_cmomi</B>), and the next variants
+	 <B>cap_cmomi$1</B>, <B>cap_cmomi$2</B>, and so on.  Because
+	 a cell with the name of its device would be extracted as a
+	 subcircuit calling itself, such a cell is renamed with the
+	 suffix <B>$0</B> (or the first unused suffix <B>$</B><I>n</I>).
+	 If the file is read in read-only mode, the parents of the
+	 renamed cell lose their read-only status, since their
+	 structures in the file refer to the old name. <P>
+
 	 After the file is read, for each PCell variant, if a
 	 procedure <I>library</I><B>::</B><I>gencell</I><B>_import</B>
 	 exists, it is called with the cell's parameters, with the
