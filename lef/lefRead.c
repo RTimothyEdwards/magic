@@ -3158,6 +3158,8 @@ LefRead(
 			break;
 		    }
 		}
+		if (lefl && (lefl->lefClass == CLASS_ROUTE))
+		    lefl->info.route.fromLef = TRUE;
 		LefReadLayerSection(f, tsave, keyword, lefl);
 		break;
 

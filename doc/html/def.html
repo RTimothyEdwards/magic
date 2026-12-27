@@ -32,7 +32,7 @@ Read or write DEF format files.
 	   <DT> <B>read</B> <I>filename</I> [<B>-labels</B>] [<B>-annotate</B>]
 			[<B>-noblockage</B>]
 	   <DD> Read a DEF file <I>filename</I>[<B>.def</B>]
-	   <DT> <B>write</B> [<I>cell</I>] [<B>-units</B> <I>value</I>] [<B>-anal</B>]
+	   <DT> <B>write</B> [<I>cell</I>] [<B>-units</B> <I>value</I>] [<B>-simple</B>]
 	   <DD> Write DEF for current or indicated cell named <I>cell</I>
 	   <DT> <B>help</B>
 	   <DD> Print help information (command summary)
@@ -66,6 +66,15 @@ Read or write DEF format files.
       accurately represented at the specified scale.  The <B>-units</B>
       option was introduced in magic version 8.2.113. <P>
 
+      The routes written by "<B>def write</B>" follow the wires of the
+      layout, with each segment having the full width of the wire.  In the
+      NETS section, wires that are wider than the default width of the
+      layer use a nondefault rule, and shapes that are not wires are
+      written as RECT, which requires DEF version 5.8.  Non-Manhattan
+      geometry cannot be represented in DEF nets.  Each such tile is
+      approximated by a rectangle that fits inside of it, and a warning
+      is printed. <P>
+
       The "<B>-labels</B>" option to the "<B>def read</B>" command
       causes each net in the NETS and SPECIALNETS sections of the DEF
       file to be annotated with a label having the net name as the label
@@ -87,13 +96,17 @@ Read or write DEF format files.
       the "lef" section of the magic technology file, or in a technology
       LEF file read prior to reading the DEF file). <P>
 
-      The "<B>-anal</B>" option for "<B>def write</B>" satisfies the
-      (very dubious) rule interpretation that "NONDEFAULT RULE" blocks
-      must contain a rule for every metal layer.  This is based on a
-      ridiculous interpretation of a specification that is poorly
-      worded and ambiguous.  The interpretation makes no sense
-      whatsoever.  But some tools will not accept the more rational
-      interpretation. <P>
+      Each rule in the "NONDEFAULTRULES" section lists every routing layer,
+      as the DEF specification requires.  Layers that the rule does not
+      change have their default widths.  If a technology LEF file has been
+      read, then only the layers in that file are listed.
+      <P>
+
+      The "<B>-simple</B>" option for "<B>def write</B>" writes simple
+      non-default rules, which list only the layer that they change.  Magic
+      can read these, but other tools may reject the file.  The option
+      "<B>-anal</B>", which used to be needed to list every layer, is still
+      accepted but has no effect. <P>
    </BLOCKQUOTE>
 
 <H3>Implementation Notes:</H3>

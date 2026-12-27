@@ -17,6 +17,7 @@ static const char rcsid[] __attribute__ ((unused)) = "$Header: /usr/cvsroot/magi
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>   /* for roundf() and fabsf() functions */
 #include <errno.h>
 #include <unistd.h>
 
@@ -48,11 +49,11 @@ typedef struct {
    FILE		*f;
    CellDef	*def;
 
-   Tile		*tile;		/* Values of the last calculated route */
-   TileType	type;
-   float	x, y, extlen;
-   unsigned char orient;
-   LefRules 	*ruleset;	/* Non-default ruleset or NULL */
+   bool		found;		/* Geometry was found for the net */
+   bool		first;		/* No route of the net was written yet */
+   int		pass;		/* Which shapes to write (see below) */
+   int		plane;		/* Plane being written */
+   int		nsplit;		/* Number of split tiles approximated */
 
    LefMapping	*MagicToLefTbl;
    HashTable	*defViaTable;
@@ -73,14 +74,43 @@ typedef struct {
    float scale;
    int total;
    int plane;
-   TileTypeBitMask *mask;
    LefMapping *MagicToLefTbl;
-   HashTable *defViaTable;
+   HashTable *defViaTable;	/* Vias by position */
+   HashTable *defViaNames;	/* Vias by name */
 } CViaData;
+
+/* Values for "pass" in DefData.  Shapes are written in this order, so that
+ * what is part of a wire does not get written again as something else.
+ */
+
+#define DEF_PASS_WIRES	0	/* Wires (of the default width in regular nets) */
+#define DEF_PASS_WIDE	1	/* Wires of other widths in regular nets */
+#define DEF_PASS_REST	2	/* Everything else */
+
+/* Values for the client data of tiles in defRoutePlanes[] */
+
+#define DEF_UNWRITTEN	CLIENTDEFAULT
+#define DEF_WRITTEN	1
+
+/* Size of a string holding a plane name and position (see defViaPosition()) */
+#define DEF_POSSIZE	100
+
+/* Planes holding the metal and the vias of one net.  The metal includes the
+ * area of the vias, so that wires are not divided where there is a via.
+ */
+
+static Plane *defRoutePlanes[NP];
+static Plane *defViaPlanes[NP];
+
+/* Plane fracturing routine from the resis module (see resis/ResFract.c) */
+extern int ResFracture(Plane *plane, Rect *rect, bool ties);
 
 /*----------------------------------------------------------------------*/
 
-const char *defGetType(TileType ttype, lefLayer **lefptr, bool do_vias);		/* Forward declaration */
+/* Forward declarations */
+const char *defGetType(TileType ttype, lefLayer **lefptr, bool do_vias);
+int defYankViaFunc(Tile *tile, TileType dinfo, ClientData cdata);
+int defCountViaFunc(Tile *tile, TileType dinfo, ClientData cdata);
 
 /*----------------------------------------------------------------------*/
 
@@ -113,10 +143,11 @@ defWriteHeader(
 
     TxPrintf("Diagnostic:  Write DEF header for cell %s\n", def->cd_name);
 
-    /* NOTE:  This routine corresponds to Envisia LEF/DEF Language	*/
-    /* Reference version 5.7 (November, 2009)				*/
+    /* NOTE:  This routine corresponds to the LEF/DEF Language	*/
+    /* Reference version 5.8.  RECT in the routes of regular nets	*/
+    /* requires version 5.8.						*/
 
-    fprintf(f, "VERSION 5.7 ;\n");
+    fprintf(f, "VERSION 5.8 ;\n");
     fprintf(f, "   NAMESCASESENSITIVE ON ;\n");
     fprintf(f, "   DIVIDERCHAR \"/\" ;\n");
 
@@ -615,6 +646,983 @@ defWriteCoord(
 /*
  *------------------------------------------------------------
  *
+ * defAllocPlanes --
+ *
+ *	Create the planes used to hold the geometry of one net,
+ *	if they do not exist yet.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Allocates memory.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defAllocPlanes(void)
+{
+    int pNum;
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+    {
+	if (defRoutePlanes[pNum] == (Plane *)NULL)
+	    defRoutePlanes[pNum] = DBNewPlane((ClientData)TT_SPACE);
+	if (defViaPlanes[pNum] == (Plane *)NULL)
+	    defViaPlanes[pNum] = DBNewPlane((ClientData)TT_SPACE);
+    }
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defViaPosition --
+ *
+ *	Generate the string used to find a via by its position.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Fills in the string "posstr", of size DEF_POSSIZE.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defViaPosition(
+    char *posstr,
+    int plane,			/* Home plane of the via type */
+    int x, int y)		/* Lower left corner of the via area */
+{
+    snprintf(posstr, DEF_POSSIZE, "%s_%d_%d", DBPlaneShortName(plane), x, y);
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defHomeContact --
+ *
+ *	Find which contact type a contact tile represents on the
+ *	given plane.  Stacked contacts have one for each contact
+ *	in the stack.
+ *
+ * Results:
+ *	The contact type whose home plane is "plane", or TT_SPACE
+ *	if there is none.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+static TileType
+defHomeContact(
+    TileType ttype,
+    int plane)
+{
+    TileTypeBitMask *rMask;
+    TileType rtype;
+
+    if (ttype < DBNumUserLayers)
+	return (DBPlane(ttype) == plane) ? ttype : TT_SPACE;
+
+    rMask = DBResidueMask(ttype);
+    for (rtype = TT_TECHDEPBASE; rtype < DBNumUserLayers; rtype++)
+	if (TTMaskHasType(rMask, rtype))
+	    if (DBPlane(rtype) == plane)
+		return rtype;
+
+    return TT_SPACE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defYankNetFunc --
+ *
+ *	Callback function for DBSrConnect() to copy the geometry of
+ *	a net.  Routing layers, including the ones that are part of
+ *	a contact, go into defRoutePlanes[], and contacts into
+ *	defViaPlanes[].  Types with no LEF name are ignored.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Paints into the planes.  Sets defdata->found.
+ *
+ *------------------------------------------------------------
+ */
+
+int
+defYankNetFunc(
+    Tile *tile,			/* Tile being visited */
+    TileType dinfo,		/* Split tile information */
+    int plane,			/* Plane of the tile being visited */
+    DefData *defdata)		/* Data passed to this function */
+{
+    LefMapping *MagicToLefTable = defdata->MagicToLefTbl;
+    TileTypeBitMask rMask;
+    TileType ttype, ctype, rtype, ptype;
+    Rect r;
+
+    if (IsSplit(tile))
+	ttype = (dinfo & TT_SIDE) ? SplitRightType(tile) : SplitLeftType(tile);
+    else
+	ttype = TiGetType(tile);
+
+    if (ttype == TT_SPACE) return 0;
+    TiToRect(tile, &r);
+
+    if (DBIsContact(ttype))
+    {
+	ctype = defHomeContact(ttype, plane);
+	if ((ctype != TT_SPACE) && (MagicToLefTable[ctype].lefName != NULL))
+	{
+	    DBPaintPlane(defViaPlanes[plane], &r, DBStdWriteTbl(ctype),
+			(PaintUndoInfo *)NULL);
+	    defdata->found = TRUE;
+	}
+	DBFullResidueMask(ttype, &rMask);
+    }
+    else
+	TTMaskSetOnlyType(&rMask, ttype);
+
+    for (rtype = TT_TECHDEPBASE; rtype < DBNumUserLayers; rtype++)
+    {
+	lefLayer *lefl;
+
+	if (!TTMaskHasType(&rMask, rtype)) continue;
+	if (DBIsContact(rtype) || (DBPlane(rtype) != plane)) continue;
+
+	lefl = MagicToLefTable[rtype].lefInfo;
+	if ((lefl == NULL) || (lefl->lefClass != CLASS_ROUTE)) continue;
+
+	if (IsSplit(tile))
+	    ptype = (dinfo & TT_SIDE) |
+		    (TiGetTypeExact(tile) & (TT_DIAGONAL | TT_DIRECTION)) |
+		    ((dinfo & TT_SIDE) ? (rtype << 14) : rtype);
+	else
+	    ptype = rtype;
+
+	DBNMPaintPlane(defRoutePlanes[plane], ptype, &r, DBStdWriteTbl(rtype),
+			(PaintUndoInfo *)NULL);
+	defdata->found = TRUE;
+    }
+    return 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defStartRoute --
+ *
+ *	Write the start of one route of a net:  ROUTED or NEW, and
+ *	the layer name.  Special nets also have the route width.
+ *	For regular nets, name the nondefault rule to use if the
+ *	width is not the default width.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.  May create a nondefault
+ *	rule.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defStartRoute(
+    DefData *defdata,
+    TileType ttype,		/* Magic type of the route layer */
+    int width,			/* Width of the route */
+    bool isdefault)		/* If TRUE, width is the default */
+{
+    FILE *f = defdata->f;
+    const char *lefName = defdata->MagicToLefTbl[ttype].lefName;
+
+    if (defdata->first)
+    {
+	fprintf(f, "\n      + ROUTED ");
+	defdata->outcolumn = 15;
+	defdata->first = FALSE;
+    }
+    else
+    {
+	fprintf(f, "\n      NEW ");
+	defdata->outcolumn = 10;
+    }
+    fprintf(f, "%s ", lefName);
+    defdata->outcolumn += strlen(lefName) + 1;
+
+    if (defdata->specialmode != DO_REGULAR)
+	defWriteRouteWidth(defdata, width);
+    else if (!isdefault)
+    {
+	char ndname[100];
+	LefRules *ruleset;
+	HashEntry *he;
+
+	/* Use one rule per layer and width for now (to do:  keep the	*/
+	/* same ruleset when possible).					*/
+
+	snprintf(ndname, sizeof(ndname), "%s_width_%d", lefName,
+			(int)((float)width * defdata->scale));
+	he = HashFind(&LefNonDefaultRules, ndname);
+	ruleset = (LefRules *)HashGetValue(he);
+	if (ruleset == NULL)
+	{
+	    ruleset = (LefRules *)mallocMagic(sizeof(LefRules));
+	    HashSetValue(he, ruleset);
+	    ruleset->name = StrDup((char **)NULL, ndname);
+	    ruleset->rule = (lefRule *)mallocMagic(sizeof(lefRule));
+	    ruleset->rule->lefInfo = defdata->MagicToLefTbl[ttype].lefInfo;
+	    ruleset->rule->width = width;
+	    /* Non-default rules wire extension-at-via is not used. */
+	    ruleset->rule->extend = 0;
+	    /* Spacing is not needed, but set it to the layer default */
+	    ruleset->rule->spacing = DRCGetDefaultLayerSpacing(ttype, ttype);
+	    /* There will only be one rule in this ruleset */
+	    ruleset->rule->next = NULL;
+	}
+	defCheckForBreak(strlen(ruleset->name) + 11, defdata);
+	fprintf(f, "TAPERRULE %s ", ruleset->name);
+    }
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defOnGrid --
+ *
+ *	Check whether a coordinate can be written to the DEF file,
+ *	where all coordinates are integers.
+ *
+ * Results:
+ *	TRUE if the position is an integer in DEF units.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+static bool
+defOnGrid(
+    DefData *defdata,
+    int pos2)			/* Position in units of 1/2 lambda */
+{
+    float pos = (float)pos2 * defdata->scale / 2;
+
+    return (fabsf(pos - roundf(pos)) < 0.01) ? TRUE : FALSE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defWriteWire --
+ *
+ *	Write a rectangle as a wire, given by its centerline.  In
+ *	regular nets, a wire extends past its endpoints by half its
+ *	width.  In special nets it does not.
+ *
+ * Results:
+ *	TRUE if the wire was written, FALSE if the centerline is
+ *	not on the DEF grid.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.
+ *
+ *------------------------------------------------------------
+ */
+
+static bool
+defWriteWire(
+    DefData *defdata,
+    TileType ttype,
+    Rect *r,
+    bool vertical,		/* TRUE if the wire is vertical */
+    bool isdefault,		/* TRUE if it has the default width */
+    bool force)			/* Write it even if it is off grid */
+{
+    int width, x1, y1, x2, y2;
+    float hscale = defdata->scale / 2;
+
+    /* Centerline, in units of 1/2 lambda */
+
+    x1 = r->r_xbot << 1;
+    x2 = r->r_xtop << 1;
+    y1 = r->r_ybot << 1;
+    y2 = r->r_ytop << 1;
+    if (vertical)
+    {
+	width = r->r_xtop - r->r_xbot;
+	x1 = x2 = r->r_xbot + r->r_xtop;
+	if (defdata->specialmode == DO_REGULAR)
+	{
+	    y1 += width;
+	    y2 -= width;
+	}
+    }
+    else
+    {
+	width = r->r_ytop - r->r_ybot;
+	y1 = y2 = r->r_ybot + r->r_ytop;
+	if (defdata->specialmode == DO_REGULAR)
+	{
+	    x1 += width;
+	    x2 -= width;
+	}
+    }
+
+    if (!force)
+	if (!defOnGrid(defdata, x1) || !defOnGrid(defdata, y1) ||
+		!defOnGrid(defdata, x2) || !defOnGrid(defdata, y2))
+	    return FALSE;
+
+    defStartRoute(defdata, ttype, width, isdefault);
+    defWriteCoord(defdata, x1 * hscale, y1 * hscale, GEO_CENTER);
+    defWriteCoord(defdata, x2 * hscale, y2 * hscale,
+		(vertical) ? GEO_NORTH : GEO_EAST);
+    return TRUE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defWritePatch --
+ *
+ *	Write a rectangle that is not a wire.  In regular nets, this
+ *	is a RECT.  Special nets do not have these, but since a wire
+ *	may have any width there, it can be written as a wire.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defWritePatch(
+    DefData *defdata,
+    TileType ttype,
+    Rect *r)
+{
+    char rectstr[100];
+    float scale = defdata->scale;
+    int w = r->r_xtop - r->r_xbot;
+    int h = r->r_ytop - r->r_ybot;
+
+    if (defdata->specialmode == DO_REGULAR)
+    {
+	defStartRoute(defdata, ttype, 0, TRUE);
+	defWriteCoord(defdata, r->r_xbot * scale, r->r_ybot * scale, GEO_CENTER);
+	snprintf(rectstr, sizeof(rectstr), " RECT ( 0 0 %.10g %.10g )",
+			w * scale, h * scale);
+	defCheckForBreak(strlen(rectstr), defdata);
+	fprintf(defdata->f, "%s", rectstr);
+    }
+    else
+    {
+	/* If the centerline is not on grid, then try the other direction */
+
+	if (!defWriteWire(defdata, ttype, r, (h > w), TRUE, FALSE))
+	    if (!defWriteWire(defdata, ttype, r, (h <= w), TRUE, FALSE))
+		defWriteWire(defdata, ttype, r, (h > w), TRUE, TRUE);
+    }
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defExtendWire --
+ *
+ *	Extend a wire at both ends as far as there is material of
+ *	the same type over the full width of the wire.  So a wire
+ *	continues through via pads and other wires, and ends at the
+ *	far side of a wire that it connects to.  For wires of the
+ *	same width, this makes the centerlines meet.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Changes the rectangle "r".
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defExtendWire(
+    Plane *plane,
+    TileType ttype,
+    Rect *r,
+    bool vertical)
+{
+    Tile *tp;
+    Point pt;
+    int end;
+
+    if (vertical)
+    {
+	/* Up */
+	while (TRUE)
+	{
+	    pt.p_x = r->r_xbot;
+	    pt.p_y = r->r_ytop;
+	    end = INFINITY;
+	    tp = PlaneGetHint(plane);
+	    GOTOPOINT(tp, &pt);
+	    while (!IsSplit(tp) && (TiGetType(tp) == ttype))
+	    {
+		end = MIN(end, TOP(tp));
+		pt.p_x = RIGHT(tp);
+		if (pt.p_x >= r->r_xtop) break;
+		GOTOPOINT(tp, &pt);
+	    }
+	    if (pt.p_x < r->r_xtop) break;
+	    r->r_ytop = end;
+	}
+
+	/* Down */
+	while (TRUE)
+	{
+	    pt.p_x = r->r_xbot;
+	    pt.p_y = r->r_ybot - 1;
+	    end = MINFINITY;
+	    tp = PlaneGetHint(plane);
+	    GOTOPOINT(tp, &pt);
+	    while (!IsSplit(tp) && (TiGetType(tp) == ttype))
+	    {
+		end = MAX(end, BOTTOM(tp));
+		pt.p_x = RIGHT(tp);
+		if (pt.p_x >= r->r_xtop) break;
+		GOTOPOINT(tp, &pt);
+	    }
+	    if (pt.p_x < r->r_xtop) break;
+	    r->r_ybot = end;
+	}
+    }
+    else
+    {
+	/* Right */
+	while (TRUE)
+	{
+	    pt.p_x = r->r_xtop;
+	    pt.p_y = r->r_ybot;
+	    end = INFINITY;
+	    tp = PlaneGetHint(plane);
+	    GOTOPOINT(tp, &pt);
+	    while (!IsSplit(tp) && (TiGetType(tp) == ttype))
+	    {
+		end = MIN(end, RIGHT(tp));
+		pt.p_y = TOP(tp);
+		if (pt.p_y >= r->r_ytop) break;
+		GOTOPOINT(tp, &pt);
+	    }
+	    if (pt.p_y < r->r_ytop) break;
+	    r->r_xtop = end;
+	}
+
+	/* Left */
+	while (TRUE)
+	{
+	    pt.p_x = r->r_xbot - 1;
+	    pt.p_y = r->r_ybot;
+	    end = MINFINITY;
+	    tp = PlaneGetHint(plane);
+	    GOTOPOINT(tp, &pt);
+	    while (!IsSplit(tp) && (TiGetType(tp) == ttype))
+	    {
+		end = MAX(end, LEFT(tp));
+		pt.p_y = TOP(tp);
+		if (pt.p_y >= r->r_ytop) break;
+		GOTOPOINT(tp, &pt);
+	    }
+	    if (pt.p_y < r->r_ytop) break;
+	    r->r_xbot = end;
+	}
+    }
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defMarkFunc --
+ *
+ *	Callback function to mark the tiles that are inside of a
+ *	wire that was written.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Sets the tile's client data.
+ *
+ *------------------------------------------------------------
+ */
+
+static int
+defMarkFunc(
+    Tile *tile,
+    TileType dinfo,		/* (unused) */
+    ClientData cdata)		/* Area of the wire */
+{
+    Rect r;
+
+    TiToRect(tile, &r);
+    if (!IsSplit(tile) && GEO_SURROUND((Rect *)cdata, &r))
+	TiSetClientINT(tile, DEF_WRITTEN);
+    return 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defViaCoverFunc --
+ *
+ *	Callback function to check if the metal that is part of the
+ *	definition of a via covers a given area.
+ *
+ * Results:
+ *	1 if it does, 0 if not.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+typedef struct {
+    Rect	*area;		/* Area to be covered */
+    TileType	type;		/* Type of the area */
+    int		plane;		/* Home plane of the vias being searched */
+    HashTable	*defViaTable;
+} DefCoverData;
+
+static int
+defViaCoverFunc(
+    Tile *tile,
+    TileType dinfo,		/* (unused) */
+    ClientData cdata)
+{
+    DefCoverData *dcd = (DefCoverData *)cdata;
+    char posstr[DEF_POSSIZE];
+    HashEntry *he;
+    lefLayer *lefl;
+    LinkedRect *lr;
+    Rect r, *varea;
+    int cx, cy;
+
+    if (!TTMaskHasType(DBResidueMask(TiGetType(tile)), dcd->type)) return 0;
+
+    defViaPosition(posstr, dcd->plane, LEFT(tile), BOTTOM(tile));
+    he = HashLookOnly(dcd->defViaTable, posstr);
+    if (he == NULL) return 0;
+    lefl = (lefLayer *)HashGetValue(he);
+
+    /* The via definition is in units of 1/2 lambda around the center.	*/
+    /* Metal not in the list has the same area as the via.		*/
+
+    varea = &lefl->info.via.area;
+    for (lr = lefl->info.via.lr; lr != NULL; lr = lr->r_next)
+	if (lr->r_type == dcd->type)
+	    varea = &lr->r_r;
+
+    cx = LEFT(tile) + RIGHT(tile);
+    cy = BOTTOM(tile) + TOP(tile);
+    r.r_xbot = (dcd->area->r_xbot << 1) - cx;
+    r.r_xtop = (dcd->area->r_xtop << 1) - cx;
+    r.r_ybot = (dcd->area->r_ybot << 1) - cy;
+    r.r_ytop = (dcd->area->r_ytop << 1) - cy;
+
+    return GEO_SURROUND(varea, &r) ? 1 : 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defViaCovers --
+ *
+ *	Check if an area does not need to be written because it is
+ *	part of a via of the same net.
+ *
+ * Results:
+ *	TRUE if the area is covered by a via.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+static bool
+defViaCovers(
+    DefData *defdata,
+    TileType ttype,
+    Rect *area)
+{
+    DefCoverData dcd;
+
+    dcd.area = area;
+    dcd.type = ttype;
+    dcd.defViaTable = defdata->defViaTable;
+
+    for (dcd.plane = PL_TECHDEPBASE; dcd.plane < DBNumPlanes; dcd.plane++)
+	if (DBSrPaintArea((Tile *)NULL, defViaPlanes[dcd.plane], area,
+			&DBAllButSpaceBits, defViaCoverFunc, (ClientData)&dcd))
+	    return TRUE;
+
+    return FALSE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defPadFunc --
+ *
+ *	Callback function used by defIsPad().  Check if an area ends within
+ *	a given distance of a via on all sides.
+ *
+ * Results:
+ *	1 if it does, 0 if not.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+typedef struct {
+    Rect	*area;		/* Area to be checked */
+    TileType	type;		/* Type of the area */
+    int		limit;		/* Maximum distance from the via */
+} DefPadData;
+
+int
+defPadFunc(
+    Tile *tile,
+    TileType dinfo,		/* (unused) */
+    ClientData cdata)
+{
+    DefPadData *dpd = (DefPadData *)cdata;
+    Rect r;
+
+    if (!TTMaskHasType(DBResidueMask(TiGetType(tile)), dpd->type)) return 0;
+
+    TiToRect(tile, &r);
+    GEO_EXPAND(&r, dpd->limit, &r);
+    return GEO_SURROUND_STRONG(&r, dpd->area) ? 1 : 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defIsPad --
+ *
+ *	Check if an area is a pad around a via and not a wire, which is
+ *	when it ends less than one default route width from the via on all
+ *	sides.
+ *
+ * Results:
+ *	TRUE if the area is a pad.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+static bool
+defIsPad(
+    TileType ttype,
+    Rect *area,
+    int defwidth)		/* Default route width */
+{
+    DefPadData dpd;
+    int pNum;
+
+    dpd.area = area;
+    dpd.type = ttype;
+    dpd.limit = defwidth;
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+	if (DBSrPaintArea((Tile *)NULL, defViaPlanes[pNum], area,
+			&DBAllButSpaceBits, defPadFunc, (ClientData)&dpd))
+	    return TRUE;
+
+    return FALSE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defWriteRouteFunc --
+ *
+ *	Callback function to write the refractured metal of a net.
+ *	This is called for each tile once for each value of
+ *	defdata->pass, and writes the tiles that belong to it.
+ *
+ *	For regular nets, a wire has the default width of the layer
+ *	or, if it is at least twice as long as it is wide, a larger
+ *	width, using a nondefault rule.  For special nets, a wire is
+ *	any shape at least twice as long as it is wide.
+ *
+ *	DEF nets cannot have non-Manhattan shapes.  A triangle is
+ *	approximated by the largest rectangle that fits in it.  This
+ *	touches the same neighboring tiles, so the net remains
+ *	connected, and cannot make a short.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.  Marks tiles as written.
+ *
+ *------------------------------------------------------------
+ */
+
+static int
+defWriteRouteFunc(
+    Tile *tile,
+    TileType dinfo,
+    ClientData cdata)
+{
+    DefData *defdata = (DefData *)cdata;
+    Plane *plane = defRoutePlanes[defdata->plane];
+    TileType ttype;
+    TileTypeBitMask tMask;
+    lefLayer *lefl;
+    Rect r;
+    int w, h, width, length, defwidth;
+    bool vertical, isdefault;
+
+    TiToRect(tile, &r);
+    w = r.r_xtop - r.r_xbot;
+    h = r.r_ytop - r.r_ybot;
+
+    if (IsSplit(tile))
+    {
+	if (defdata->pass != DEF_PASS_REST) return 0;
+
+	/* The corner is at the left or right, depending on which side	*/
+	/* has the material, and at the top or bottom, depending on	*/
+	/* which way the tile is split.					*/
+
+	if (dinfo & TT_SIDE)
+	{
+	    ttype = SplitRightType(tile);
+	    r.r_xbot += w / 2;
+	    if (SplitDirection(tile))
+		r.r_ybot += h / 2;
+	    else
+		r.r_ytop -= h / 2;
+	}
+	else
+	{
+	    ttype = SplitLeftType(tile);
+	    r.r_xtop -= w / 2;
+	    if (SplitDirection(tile))
+		r.r_ytop -= h / 2;
+	    else
+		r.r_ybot += h / 2;
+	}
+	defdata->nsplit++;
+	defWritePatch(defdata, ttype, &r);
+	return 0;
+    }
+
+    if (TiGetClientINT(tile) == DEF_WRITTEN) return 0;
+
+    ttype = TiGetType(tile);
+    vertical = (h > w) ? TRUE : FALSE;
+    width = (vertical) ? w : h;
+    length = (vertical) ? h : w;
+
+    isdefault = TRUE;
+    if (defdata->specialmode == DO_REGULAR)
+    {
+	lefl = defdata->MagicToLefTbl[ttype].lefInfo;
+	defwidth = LefGetRouteWidth(lefl);
+
+	isdefault = (width == defwidth) ? TRUE : FALSE;
+	if (defdata->pass == DEF_PASS_WIRES)
+	{
+	    if (!isdefault || (length == width)) return 0;
+	}
+	else if (defdata->pass == DEF_PASS_WIDE)
+	{
+	    if ((width <= defwidth) || (length < 2 * width)) return 0;
+
+	    /* A pad around a via does not need a non-default rule */
+	    if (defIsPad(ttype, &r, defwidth)) return 0;
+	}
+    }
+    else if (defdata->pass == DEF_PASS_WIRES)
+    {
+	if (length < 2 * width) return 0;
+    }
+    else if (defdata->pass == DEF_PASS_WIDE)
+	return 0;
+
+    /* This may be metal that is already part of a via */
+
+    if (defViaCovers(defdata, ttype, &r))
+    {
+	TiSetClientINT(tile, DEF_WRITTEN);
+	return 0;
+    }
+
+    if (defdata->pass != DEF_PASS_REST)
+    {
+	defExtendWire(plane, ttype, &r, vertical);
+	if (defWriteWire(defdata, ttype, &r, vertical, isdefault, FALSE))
+	{
+	    TTMaskSetOnlyType(&tMask, ttype);
+	    DBSrPaintArea(tile, plane, &r, &tMask, defMarkFunc, (ClientData)&r);
+	}
+    }
+    else
+    {
+	defWritePatch(defdata, ttype, &r);
+	TiSetClientINT(tile, DEF_WRITTEN);
+    }
+    return 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defWriteViaFunc --
+ *
+ *	Callback function to write each via of a net.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.
+ *
+ *------------------------------------------------------------
+ */
+
+static int
+defWriteViaFunc(
+    Tile *tile,
+    TileType dinfo,		/* (unused) */
+    ClientData cdata)
+{
+    DefData *defdata = (DefData *)cdata;
+    TileType ctype = TiGetType(tile), rtype;
+    TileTypeBitMask *rMask = DBResidueMask(ctype);
+    float hscale = defdata->scale / 2;
+    char posstr[DEF_POSSIZE];
+    HashEntry *he;
+    lefLayer *lefl;
+
+    defViaPosition(posstr, defdata->plane, LEFT(tile), BOTTOM(tile));
+    he = HashLookOnly(defdata->defViaTable, posstr);
+    if (he == NULL)
+    {
+	TxError("Cannot find via at %s in table!\n", posstr);
+	return 0;
+    }
+
+    /* A route must start with a routing layer, not a via.  Use the	*/
+    /* first (lowest) routing layer connected to the via.		*/
+
+    for (rtype = TT_TECHDEPBASE; rtype < DBNumUserLayers; rtype++)
+	if (TTMaskHasType(rMask, rtype))
+	{
+	    lefl = defdata->MagicToLefTbl[rtype].lefInfo;
+	    if ((lefl != NULL) && (lefl->lefClass == CLASS_ROUTE)) break;
+	}
+    if (rtype == DBNumUserLayers) return 0;
+
+    defStartRoute(defdata, rtype, 0, TRUE);
+    defWriteCoord(defdata, (LEFT(tile) + RIGHT(tile)) * hscale,
+		(BOTTOM(tile) + TOP(tile)) * hscale, GEO_CENTER);
+
+    lefl = (lefLayer *)HashGetValue(he);
+    defCheckForBreak(strlen(lefl->canonName) + 1, defdata);
+    fprintf(defdata->f, " %s", lefl->canonName);
+    return 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defWriteNetGeometry --
+ *
+ *	Write the geometry of one net, which was copied into
+ *	defRoutePlanes[] and defViaPlanes[] by defYankNetFunc().
+ *	The metal of each plane is divided in the direction with the
+ *	least material instead of into magic's horizontal strips, so
+ *	that each part of a wire has the full width of the wire.
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Output written to the DEF file.  Clears the planes.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defWriteNetGeometry(
+    DefData *defdata)
+{
+    Plane *plane;
+    Rect bbox;
+    int pNum;
+
+    defdata->first = TRUE;
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+    {
+	plane = defRoutePlanes[pNum];
+	if (!DBBoundPlane(plane, &bbox)) continue;
+
+	ResFracture(plane, &bbox, TRUE);
+	DBResetTilePlane(plane, DEF_UNWRITTEN);
+
+	defdata->plane = pNum;
+	for (defdata->pass = DEF_PASS_WIRES; defdata->pass <= DEF_PASS_REST;
+			defdata->pass++)
+	    DBSrPaintArea((Tile *)NULL, plane, &bbox, &DBAllButSpaceBits,
+			defWriteRouteFunc, (ClientData)defdata);
+
+	DBClearPaintPlane(plane);
+    }
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+    {
+	plane = defViaPlanes[pNum];
+	if (!DBBoundPlane(plane, &bbox)) continue;
+
+	defdata->plane = pNum;
+	DBSrPaintArea((Tile *)NULL, plane, &bbox, &DBAllButSpaceBits,
+			defWriteViaFunc, (ClientData)defdata);
+    }
+
+    /* The vias of all planes are needed by defViaCovers() above */
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
+	if (DBBoundPlane(defViaPlanes[pNum], &bbox))
+	    DBClearPaintPlane(defViaPlanes[pNum]);
+}
+
+/*
+ *------------------------------------------------------------
+ *
  * defWriteNets --
  *
  *	Output the NETS section of a DEF file.  We make use of
@@ -649,11 +1657,17 @@ defWriteNets(
     defdata.def = rootDef;
     defdata.MagicToLefTbl = MagicToLefTable;
     defdata.outcolumn = 0;
-    defdata.ruleset = NULL;
     defdata.specialmode = specialmode;
     defdata.defViaTable = defViaTable;
+    defdata.nsplit = 0;
 
+    defAllocPlanes();
     EFVisitNodes(defnodeVisit, (ClientData)&defdata);
+
+    if (defdata.nsplit > 0)
+	TxPrintf("Warning:  %d non-Manhattan tiles were approximated by "
+		"rectangles in the %s output.\n", defdata.nsplit,
+		(specialmode == DO_REGULAR) ? "NETS" : "SPECIALNETS");
 }
 
 int
@@ -673,9 +1687,6 @@ defnodeVisit(
     TileType magictype;
     LinkedRect *lr;
     EFNodeName *thisnn;
-
-    /* Forward declaration */
-    int defNetGeometryFunc(Tile *tile, TileType dinfo, int plane, DefData *defdata);
 
     /* For regular nets, only count those nodes having port	*/
     /* connections.  For special nets, only count those nodes	*/
@@ -743,12 +1754,9 @@ defnodeVisit(
 	}
     }
 
-    /* TT_SPACE indicates that a layer name must be the	*/
-    /* next thing to be written to the DEF file.	*/
-    defdata->type = TT_SPACE;
-    defdata->tile = (Tile *)NULL;
+    defdata->found = FALSE;
 
-    /* Process all disjoint segments of the node */
+    /* Copy the geometry of all disjoint segments of the node */
 
     for (lr = node->efnode_disjoint; lr; lr = lr->r_next)
     {
@@ -778,9 +1786,9 @@ defnodeVisit(
 	TTMaskSetMask(&tmask, &DBConnectTbl[magictype]);
 
 	DBSrConnect(def, &lr->r_r, &tmask, DBConnectTbl, &TiPlaneRect,
-			defNetGeometryFunc, (ClientData)defdata);
+			defYankNetFunc, (ClientData)defdata);
 
-	if (defdata->tile == (Tile *)NULL)
+	if (!defdata->found)
 	{
 	    /* No route layer?  It's possible that something connects 	*/
 	    /* to the port location but doesn't overlap.  Try painting	*/
@@ -827,77 +1835,16 @@ defnodeVisit(
 		rport.r_xtop++;
 		rport.r_ytop++;
   		DBSrConnect(def, &rport, &tmask, DBConnectTbl, &TiPlaneRect,
-				defNetGeometryFunc, (ClientData)defdata);
+				defYankNetFunc, (ClientData)defdata);
 	    }
         }
     }
 
-    /* Was there a last record pending?  If so, write it. */
-    if (defdata->tile != (Tile *)NULL)
-    {
-	if (defdata->orient != GEO_CENTER)
-	    defWriteCoord(defdata, defdata->x, defdata->y, defdata->orient);
-
-	defdata->outcolumn = 0;
-    }
+    if (defdata->found) defWriteNetGeometry(defdata);
     fprintf(f, " ;\n");
+    defdata->outcolumn = 0;
 
     return 0; 	/* Keep going */
-}
-
-/* Callback function for defNetGeometryFunc().  Determines if any tile	*/
-/* sets the lower bound of the clip line for extending a wire upward	*/
-
-int
-defMaxWireFunc(
-    Tile *tile,
-    TileType dinfo,	/* (unused) */
-    int  *yclip)
-{
-    if (BOTTOM(tile) < (*yclip)) *yclip = BOTTOM(tile);
-    return 0;
-}
-
-/* Callback function for defNetGeometryFunc().  Determines if any tile	*/
-/* sets the upper bound of the clip line for extending a wire downward	*/
-
-int
-defMinWireFunc(
-    Tile *tile,
-    TileType dinfo,	/* (unused) */
-    int  *yclip)
-{
-    if (TOP(tile) > (*yclip)) *yclip = TOP(tile);
-    return 0;
-}
-
-/* Callback function for defNetGeometryFunc().  Determines if any tile	*/
-/* is enclosed by rect, and if so, marks the tile client so that	*/
-/* DBSrConnectFunc() will not apply the client function to that tile.	*/
-/* clientdata value (ClientData)1 means the tile has already been	*/
-/* processed;  (ClientData)CLIENTDEFAULT means that it has not been	*/
-/* processed.  Any other value will cause it to skip the client		*/
-/* function when it is processed.					*/
-
-int
-defExemptWireFunc(
-    Tile *tile,
-    TileType dinfo,	/* (unused) */
-    Rect *rect)
-{
-    Rect r;
-
-    /* Do not change the client data of tiles that have been processed! */
-    if (TiGetClientINT(tile) != 1)
-    {
-	/* Ignore contacts, which need additional processing */
-	if (DBIsContact(TiGetType(tile))) return 0;
-
-	TiToRect(tile, &r);
-	if (GEO_SURROUND(rect, &r))
-	    TiSetClientINT(tile, 2);
-    }
-    return 0;
 }
 
 /* Callback function for DBTreeSrUniqueTiles.  When no routed areas	*/
@@ -928,717 +1875,6 @@ defPortTileFunc(
     return 1;	/* No need to check further */
 }
 
-/* Callback function for writing geometry of the network to	*/
-/* the DEF file.						*/
-
-int
-defNetGeometryFunc(
-    Tile *tile,			/* Tile being visited */
-    TileType dinfo,		/* Split tile information (unused) */
-    int plane,			/* Plane of the tile being visited */
-    DefData *defdata)		/* Data passed to this function */
-{
-    FILE *f = defdata->f;
-    CellDef *def = defdata->def;
-    float oscale = defdata->scale;
-    TileTypeBitMask *rMask, *r2Mask;
-    TileType rtype, r2type, ttype = TiGetType(tile);
-    Rect r, rorig;
-    unsigned char orient;
-    bool sameroute = FALSE;
-    int routeWidth, w, h, midlinex2, topClip, botClip;
-    float x1, y1, x2, y2, extlen;
-    lefLayer *lefType, *lefl;
-    const char *lefName;
-    char viaName[128], posstr[24];
-    LefRules *lastruleset = defdata->ruleset;
-    HashEntry *he;
-    HashTable *defViaTable = defdata->defViaTable;
-    LefMapping *MagicToLefTable = defdata->MagicToLefTbl;
-
-    if (ttype == TT_SPACE) return 0;
-    TiToRect(tile, &r);
-
-    /* Treat contacts here exactly the same way as defCountVias	*/
-
-    if (DBIsContact(ttype))
-    {
-	Rect r2;
-	Tile *tp;
-
-	rMask = NULL;
-	if (ttype >= DBNumUserLayers)
-	{
-	    /* Stacked contact types need to be broken into their	*/
-	    /* constituent types.  Process only if we are on the home	*/
-	    /* plane of one of the constituent types.			*/
-
-	    rMask = DBResidueMask(ttype);
-	    for (rtype = TT_TECHDEPBASE; rtype < DBNumUserLayers; rtype++)
-		if (TTMaskHasType(rMask, rtype))
-		    if (DBPlane(rtype) == plane)
-		    {
-			ttype = rtype;
-			break;
-		    }
-	    if (rtype == DBNumUserLayers)
-		return 0;
-
-	}
-	else
-	    if (DBPlane(ttype) != plane)
-		return 0;
-
-	/* Boundary search on stacked contact types to include any	*/
-	/* tile areas belonging to ttype.  ONLY check top and right.	*/
-
-	for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp)) /* Left */
-	{
-	    r2type = TiGetRightType(tp);
-	    if (r2type == ttype)
-		return 0;
-	    else if (r2type >= DBNumUserLayers)
-	    {
-		r2Mask = DBResidueMask(r2type);
-		if (TTMaskHasType(r2Mask, ttype))
-		    return 0;
-	    }
-	}
-
-	for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp)) /* Bottom */
-	{
-	    r2type = TiGetTopType(tp);
-	    if (r2type == ttype)
-		return 0;
-	    else if (r2type >= DBNumUserLayers)
-	    {
-		r2Mask = DBResidueMask(r2type);
-		if (TTMaskHasType(r2Mask, ttype))
-		    return 0;
-	    }
-	}
-
-	/* Extend boundary to top and right */
-
-	for (tp = RT(tile); ; tp = RT(tp)) /* Top */
-	{
-	    r2type = TiGetBottomType(tp);
-	    if (r2type == ttype)
-	    {
-		TiToRect(tp, &r2);
-		GeoInclude(&r2, &r);
-	    }
-	    else if (r2type >= DBNumUserLayers)
-	    {
-		r2Mask = DBResidueMask(r2type);
-		if (TTMaskHasType(r2Mask, ttype))
-		{
-		    TiToRect(tp, &r2);
-		    GeoInclude(&r2, &r);
-		}
-		else break;
-	    }
-	    else break;
-	}
-
-	for (tp = TR(tile); ; tp = TR(tp)) /* Right */
-	{
-	    r2type = TiGetLeftType(tp);
-	    if (r2type == ttype)
-	    {
-		TiToRect(tp, &r2);
-		GeoInclude(&r2, &r);
-	    }
-	    else if (r2type >= DBNumUserLayers)
-	    {
-		r2Mask = DBResidueMask(r2type);
-		if (TTMaskHasType(r2Mask, ttype))
-		{
-		    TiToRect(tp, &r2);
-		    GeoInclude(&r2, &r);
-		}
-		else break;
-	    }
-	    else break;
-	}
-    }
-    rorig = r;
-
-    /* Layer names are taken from the LEF database. */
-
-    lefName = MagicToLefTable[ttype].lefName;
-    if (lefName == NULL) return 0;	/* Do not write types not in LEF definition */
-    lefType = MagicToLefTable[ttype].lefInfo;
-
-    orient = GEO_EAST;
-    w = r.r_xtop - r.r_xbot;
-    h = r.r_ytop - r.r_ybot;
-    midlinex2 = (r.r_ytop + r.r_ybot);
-
-    if (defdata->specialmode != DO_REGULAR)
-    {
-	routeWidth = (h > w) ? w : h;
-	if ((lefType && lefType->lefClass == CLASS_VIA)
-			|| (!lefType && DBIsContact(ttype)))
-	    orient = GEO_CENTER;
-    }
-    else
-    {
-	routeWidth = 0;
-	if ((lefType && (lefType->lefClass == CLASS_VIA))
-			|| (!lefType && DBIsContact(ttype)))
-	    orient = GEO_CENTER;
-	else if (lefType)
-	    routeWidth = lefType->info.route.width;
-
-	if (routeWidth == 0)
-	    routeWidth = DRCGetDefaultLayerWidth(ttype);
-    }
-
-    if (orient != GEO_CENTER)	/* not a via type */
-    {
-	if (h != routeWidth)
-	{
-	    if ((w == routeWidth) || ((routeWidth == 0) && (h > w)))
-	    {
-		orient = GEO_NORTH;
-		midlinex2 = (r.r_xtop + r.r_xbot);
-	    }
-	}
-
-	/* Check for non-default widths and slivers */
-
-	defdata->ruleset = NULL;
-	if (((h != routeWidth) && (w != routeWidth)) || 
-		((h == routeWidth) && (w < routeWidth)) ||
-		((w == routeWidth) && (h < routeWidth)))
-	{
-	    /* Handle slivers.  There are two main cases:
-	     * (1) Sliver is part of a via extension, so it can be ignored.
-	     * (2) Sliver is a route split into several tiles due to geometry
-	     *     to the left.  Expand up and down to include all tiles.
-	     *
-	     * Slivers that violate design rule widths are assumed to get
-	     * merged with another tile to make a full shape.  Slivers that
-	     * continue to violate minimum width will be ignored.
-	     */
-
-	    if (w < routeWidth) return 0;
-
-	    if (h < routeWidth)
-	    {
-		/* Check upward. */
-		r = rorig;
-		r.r_ytop = r.r_ybot + routeWidth;
-		r.r_ybot = rorig.r_ytop;
-		do
-		{
-		    r.r_ytop += routeWidth;
-		    topClip = r.r_ytop;
-		    DBSrPaintArea(tile, def->cd_planes[plane],
-				&r, &DBNotConnectTbl[ttype],
-				defMaxWireFunc, (ClientData)&topClip);
-		}
-		while (topClip == r.r_ytop);
-
-		/* Check downward */
-		r = rorig;
-		r.r_ybot = r.r_ytop - routeWidth;
-		r.r_ytop = rorig.r_ybot;
-		do
-		{
-		    r.r_ybot -= routeWidth;
-		    botClip = r.r_ybot;
-		    DBSrPaintArea(tile, def->cd_planes[plane],
-				&r, &DBNotConnectTbl[ttype],
-				defMinWireFunc, (ClientData)&botClip);
-		}
-		while (botClip == r.r_ybot);
-
-		r = rorig;
-		if (topClip > r.r_ytop) r.r_ytop = topClip;
-		if (botClip < r.r_ybot) r.r_ybot = botClip;
-
-		/* If height is still less that a route width, bail */
-		h = r.r_ytop - r.r_ybot;
-		if (h < routeWidth) return 0;
-
-		/* If r is larger than rorig, then exempt all unprocessed	*/
-		/* tiles contained in rorig from being checked again.		*/
-
-		if (!GEO_SAMERECT(r, rorig))
-		    DBSrPaintArea(tile, def->cd_planes[plane],
-				&r, &DBConnectTbl[ttype],
-				defExemptWireFunc, (ClientData)&r);
-	    }
-
-	    /* Handle non-default width regular nets (use TAPERRULE) */
-	    if ((h != routeWidth) && (w != routeWidth) &&
-			(defdata->specialmode == DO_REGULAR))
-	    {
-		int ndv = (h > w) ? w : h;
-		char ndname[100];
-		LefRules *ruleset;
-
-		/*
-	    	TxPrintf("Net at (%d, %d) has width %d, default width is %d\n",
-			r.r_xbot, r.r_ybot,
-			(h < w) ? h : w, routeWidth);
-		 */
-
-		/* Create a nondefault rule.  Use one rule per layer and width	*/
-		/* for now (to do:  keep the same ruleset when possible)	*/
-
-		sprintf(ndname, "%s_width_%d", lefName, (int)((float)ndv * oscale));
-		he = HashFind(&LefNonDefaultRules, ndname);
-		ruleset = (LefRules *)HashGetValue(he);
-		if (ruleset == NULL)
-		{
-		    ruleset = (LefRules *)mallocMagic(sizeof(LefRules));
-		    HashSetValue(he, ruleset);
-		    ruleset->name = StrDup((char **)NULL, ndname);
-		    ruleset->rule = (lefRule *)mallocMagic(sizeof(lefRule));
-		    ruleset->rule->lefInfo = lefType;
-		    ruleset->rule->width = ndv;
-		    /* Non-default rules wire extension-at-via is not used. */
-		    ruleset->rule->extend = 0;
-		    /* Spacing is not needed, but set it to the layer default */
-		    ruleset->rule->spacing = DRCGetDefaultLayerSpacing(ttype, ttype);
-		    /* There will only be one rule in this ruleset */
-		    ruleset->rule->next = NULL;
-		}
-		defdata->ruleset = ruleset;
-	    }
-
-	    /* Set orientation based on longest side */
-	    if (h > w)
-	    {
-		orient = GEO_NORTH;
-		midlinex2 = (r.r_xtop + r.r_xbot);
-	    }
-	    else
-	    {
-		orient = GEO_EAST;
-		midlinex2 = (r.r_ytop + r.r_ybot);
-	    }
-	}
-	else
-	    /* Non-default width has ended and the route returns to default rules */
-	    defdata->ruleset = NULL;
-
-	/* Find the route orientation and centerline endpoint coordinates */
-
-	if (orient == GEO_EAST)
-	{
-	    y1 = (midlinex2 * oscale) / 2;
-	    y2 = y1;
-
-	    x1 = r.r_xbot * oscale;
-	    x2 = r.r_xtop * oscale;
-	    if (routeWidth == 0) routeWidth = h;
-	    
-	    extlen = 0;
-	    /* NOTE: non-default tapers are not using wire */
-	    /* extension-at-via (need to implement)	   */
-
-	    if (defdata->specialmode == DO_REGULAR)
-	    {
-		if (defdata->ruleset != NULL)
-		{
-		    x1 = x1 + (defdata->ruleset->rule->width / 2 * oscale);
-		    x2 = x2 - (defdata->ruleset->rule->width / 2 * oscale);
-		}
-		else
-		{
-		    x1 = x1 + (routeWidth / 2 * oscale);
-		    x2 = x2 - (routeWidth / 2 * oscale);
-		}
-	    }
-	}
-	else	/* vertical orientation */
-	{
-	    x1 = (midlinex2 * oscale) / 2;
-	    x2 = x1;
-
-	    y1 = r.r_ybot * oscale;
-	    y2 = r.r_ytop * oscale;
-	    if (routeWidth == 0) routeWidth = w;
-		
-	    extlen = 0;
-	    /* NOTE: non-default tapers are not using wire */
-	    /* extension-at-via (need to implement)	   */
-	    if (defdata->specialmode == DO_REGULAR)
-	    {
-		if (defdata->ruleset != NULL)
-		{
-		    y1 = y1 + (defdata->ruleset->rule->width / 2 * oscale);
-		    y2 = y2 - (defdata->ruleset->rule->width / 2 * oscale);
-		}
-		else
-		{
-		    y1 = y1 + (routeWidth / 2 * oscale);
-		    y2 = y2 - (routeWidth / 2 * oscale);
-		}
-	    }
-	}
-    }
-    else	/* Type is a via */
-    {
-	y1 = y2 = (midlinex2 * oscale) / 2;
-	x1 = x2 = ((r.r_xtop + r.r_xbot) * oscale) / 2;
-	extlen = 0;
-    }
-
-    /* For contact types, find the residues of the contact	*/
-
-    if (orient == GEO_CENTER)
-    {
-	TileType stype;
-
-	rtype = r2type = TT_SPACE;
-	rMask = DBResidueMask(ttype);
-	for (stype = TT_TECHDEPBASE; stype < DBNumUserLayers; stype++)
-	{
-	    if (TTMaskHasType(rMask, stype))
-	    {
-		if ((rtype == TT_SPACE) &&
-			((stype == defdata->type) || (defdata->tile == (Tile *)NULL)))
-		    rtype = stype;
-		else
-		   r2type = stype;
-	    }
-	}
-    }
-
-    /* If we previously visited a tile, write out its second	*/
-    /* coordinate pair, adjusting the position if necessary to	*/
-    /* make the wire extensions line up correctly.  If they	*/
-    /* don't line up, we assume a dogleg route and add		*/
-    /* coordinate pairs as necessary to generate the correct	*/
-    /* geometry in the DEF output.				*/
-
-    if (defdata->tile)
-    {
-	Rect r2;
-	TiToRect(defdata->tile, &r2);
-	/* Only consider the endpoint of the previous tile at X2,Y2 */
-	/* And the endpoint of the current tile at X1,Y1 */
-	if (defdata->orient == GEO_EAST)
-	    r2.r_xbot = r2.r_xtop - 1;
-	else if (defdata->orient == GEO_NORTH)
-	    r2.r_ybot = r2.r_ytop - 1;
-
-	if (orient == GEO_EAST)
-	    r.r_xtop = r.r_xbot + 1;
-	else if (orient == GEO_NORTH)
-	    r.r_ytop = r.r_ybot + 1;
-
-	/* "sameroute" is true only if rectangles touch in the		*/
-	/* direction of the route.					*/
-	/* NOTE:  We should compute this FIRST and use it to determine	*/
-	/* the current route direction!					*/
-	/* Another hack---for special nets, don't continue routes that	*/
-	/* have different widths, even if they're connected in the	*/
-	/* direction of travel.  A separate record will be written for	*/
-	/* the segment of different width.				*/
-
-	if (GEO_TOUCH(&r, &r2))
-	{
-	    if (defdata->orient == GEO_EAST)
-	    {
-		if ((r.r_xbot == r2.r_xtop) || (r.r_xtop == r2.r_xbot))
-		{
-		    sameroute = TRUE;
-		    if ((defdata->specialmode != DO_REGULAR) &&
-				(r.r_ytop != r2.r_ytop || r.r_ybot != r2.r_ybot))
-			sameroute = FALSE;
-		}
-	    }
-	    else if (defdata->orient == GEO_NORTH)
-	    {
-		if ((r.r_ybot == r2.r_ytop) || (r.r_ytop == r2.r_ybot))
-		{
-		    sameroute = TRUE;
-		    if ((defdata->specialmode != DO_REGULAR) &&
-				(r.r_xtop != r2.r_xtop || r.r_xbot != r2.r_xbot))
-			sameroute = FALSE;
-		}
-	    }
-	    else
-		sameroute = TRUE;
-	}
-
-	/* We should NOT continue a route from a via for a special net,	*/
-	/* because the spec for this situation is too vaguely defined.	*/
-
-	if (sameroute && (defdata->specialmode != DO_REGULAR) &&
-		defdata->orient == GEO_CENTER)
-	    sameroute = FALSE;
-
-	/* For now, placement of a via after a taper rule cancels the	*/
-	/* taper rule (see above note about combining layer rules).	*/
-	if (sameroute && (defdata->ruleset != NULL))
-	{
-	    lastruleset = NULL;
-	    sameroute = FALSE;
-	}
-    }
-
-    /* If a non-default rule has changed, then we start a new route */
-    if (lastruleset != defdata->ruleset)
-    {
-	sameroute = FALSE;
-	lastruleset = defdata->ruleset;
-    }
-
-    /* Determine if we need to write a NEW (type) record.  We do this	*/
-    /* if 1) this is the first tile visited (except that we don't	*/
-    /* write "NEW"), 2) the current tile doesn't touch the last tile	*/
-    /* visited, 3) the current type is not equal to the last type, or	*/
-    /* 4) a new non-default rule is needed.				*/
-
-    if ((!sameroute) || (ttype != defdata->type))
-    {
-	/* This is not a continuation of the last route.  Output	*/
-	/* the last route position, and start a NEW record.		*/
-
-	if ((sameroute) && (ttype != defdata->type) &&
-			(orient == GEO_CENTER) &&
-			(rtype == defdata->type))
-	{
-	    /* Adjust previous route to centerpoint of the via.	 If the	*/
-	    /* via is not centered on the route, add segments to create	*/
-	    /* the proper alignment.					*/
-	    if ((defdata->orient == GEO_NORTH) && (x1 == defdata->x))
-		defWriteCoord(defdata, defdata->x, y1, defdata->orient);
-	    else if ((defdata->orient == GEO_EAST) && (y1 == defdata->y))
-		defWriteCoord(defdata, x1, defdata->y, defdata->orient);
-	    else if (defdata->orient == GEO_EAST)
-	    {
-		defWriteCoord(defdata, x1, defdata->y, defdata->orient);
-		defWriteCoord(defdata, x1, y1, GEO_NORTH);
-	    }
-	    else if (defdata->orient == GEO_NORTH)
-	    {
-		defWriteCoord(defdata, defdata->x, y1, defdata->orient);
-		defWriteCoord(defdata, x1, y1, GEO_EAST);
-	    }
-
-	    /* Via type continues route */
-    	    sprintf(posstr, "%s_%d_%d", DBPlaneShortName(DBPlane(ttype)),
-			rorig.r_xbot, rorig.r_ybot);
-    	    he = HashLookOnly(defViaTable, posstr);
-	    if (he != NULL)
-	    {
-	    	lefl = (lefLayer *)HashGetValue(he);
-	 	defCheckForBreak(strlen(lefl->canonName) + 2, defdata);
-	    	fprintf(f, " %s ", lefl->canonName);
-	    }
-	    else
-	    {
-		TxError("Cannot find via name %s in table!\n", posstr);
-	    	snprintf(viaName, (size_t)24, "_%.10g_%.10g",
-			((float)w * oscale), ((float)h * oscale));
-	    	defCheckForBreak(strlen(lefName) + strlen(viaName) + 2, defdata);
-	    	fprintf(f, " %s%s ", lefName, viaName);
-	    }
-	}
-	else
-	{
-	    /* New route segment.  Complete the last route segment. */
-	    if (defdata->tile)
-	    {
-		/* Don't write out a segment for a via */
-		if (defdata->orient != GEO_CENTER)
-		    defWriteCoord(defdata,
-				defdata->x - ((defdata->orient == GEO_EAST) ?
-				defdata->extlen : 0),
-				defdata->y - ((defdata->orient == GEO_NORTH) ?
-				defdata->extlen : 0), defdata->orient);
-
-		fprintf(f, "\n      NEW ");
-		defdata->outcolumn = 10;
-	    }
-	    else
-	    {
-		/* First record printed for this node */
-		fprintf(f, "\n      + ROUTED ");
-		defdata->outcolumn = 15;
-	    }
-
-	    /* This is the first tile segment visited in the	*/
-	    /* current type---use GEO_CENTER so that no		*/
-	    /* coordinate wildcards ("*") get written.		*/
-
-	    if (orient == GEO_CENTER)
-	    {
-		const char *rName;
-
-		/* Type can be zero (space) if the first tile	*/
-		/* encountered is a via.  If so, use the 1st	*/
-		/* residue of the contact as the route layer	*/
-		/* type.					*/
-
-		rName = defGetType((rtype == TT_SPACE) ? r2type : rtype, NULL,
-				LAYER_MAP_VIAS);
-
-		/* The first layer in a record may not be a via name */
-
-	        defCheckForBreak(strlen(rName) + 1, defdata);
-		fprintf(f, "%s ", rName);
-		if (defdata->ruleset != NULL)
-		    fprintf(f, "TAPERRULE %s ", defdata->ruleset->name);
-		if (defdata->specialmode != DO_REGULAR)
-		    defWriteRouteWidth(defdata, routeWidth);
-		defWriteCoord(defdata, x1, y1, GEO_CENTER);
-
-    		sprintf(posstr, "%s_%d_%d", DBPlaneShortName(DBPlane(ttype)),
-			rorig.r_xbot, rorig.r_ybot);
-    		he = HashLookOnly(defViaTable, posstr);
-		if (he != NULL)
-		{
-		    lefl = (lefLayer *)HashGetValue(he);
-	 	    defCheckForBreak(strlen(lefl->canonName) + 2, defdata);
-	    	    fprintf(f, " %s ", lefl->canonName);
-	        }
-		else
-		{
-		    TxError("Cannot find via name %s in table!\n", posstr);
-		    snprintf(viaName, (size_t)24, "_%.10g_%.10g",
-				((float)w * oscale), ((float)h * oscale));
-	 	    defCheckForBreak(strlen(lefName) + strlen(viaName) + 2, defdata);
-		    fprintf(f, " %s%s ", lefName, viaName);
-		}
-	    }
-	    else
-	    {
-	        defCheckForBreak(strlen(lefName) + 1, defdata);
-		fprintf(f, "%s ", lefName);
-		if (defdata->ruleset != NULL)
-		    fprintf(f, "TAPERRULE %s ", defdata->ruleset->name);
-		if (defdata->specialmode != DO_REGULAR)
-		    defWriteRouteWidth(defdata, routeWidth);
-
-		/* defWriteCoord(defdata, x1, y1, GEO_CENTER); */
-		defWriteCoord(defdata,
-			x1 + ((orient == GEO_EAST) ?  extlen : 0),
-			y1 + ((orient == GEO_NORTH) ?  extlen : 0),
-			GEO_CENTER);
-	    }
-	}
-    }
-    else if (sameroute)
-    {
-	/* Adjust the previous route segment to match the new segment,	*/
-	/* and write out the previous route segment record.		*/
-	if ((orient == defdata->orient) && (defdata->x != x1) && (defdata->y != x2))
-	{
-	    /* Dogleg---insert extra segment */
-	    defWriteCoord(defdata,
-			defdata->x - ((defdata->orient == GEO_EAST) ?
-			defdata->extlen : 0),
-			defdata->y - ((defdata->orient == GEO_NORTH) ?
-			defdata->extlen : 0), defdata->orient);
-	    defWriteCoord(defdata, x1 + ((orient == GEO_EAST) ?  extlen : 0),
-			y1 + ((orient == GEO_NORTH) ?  extlen : 0), orient);
-	}
-	else
-	{
-	    if (defdata->orient == GEO_EAST)
-	    {
-		if (((defdata->x + defdata->extlen) == x1) ||
-			((defdata->x - defdata->extlen) == x1))
-		    defWriteCoord(defdata, x1, defdata->y, defdata->orient);
-		else
-		{
-		    /* Don't know how to connect the route segments. */
-		    /* End the original route and start a new one. */
-		    defWriteCoord(defdata,
-				defdata->x - ((defdata->orient == GEO_EAST) ?
-				defdata->extlen : 0),
-				defdata->y - ((defdata->orient == GEO_NORTH) ?
-				defdata->extlen : 0), defdata->orient);
-		    fprintf(f, "\n      NEW %s", lefName);
-		    defdata->outcolumn = 10 + strlen(lefName);
-		    if (defdata->specialmode != DO_REGULAR)
-		    {
-			fprintf(f, " ");
-			defdata->outcolumn++;
-			defWriteRouteWidth(defdata, routeWidth);
-		    }
-		    defWriteCoord(defdata,
-				x1 + ((orient == GEO_EAST) ?  extlen : 0),
-				y1 + ((orient == GEO_NORTH) ?  extlen : 0),
-				GEO_CENTER);
-		}
-	    }
-	    else if (defdata->orient == GEO_NORTH)
-	    {
-		if (((defdata->y + defdata->extlen) == y1) ||
-			((defdata->y - defdata->extlen) == y1))
-		    defWriteCoord(defdata, defdata->x, y1, defdata->orient);
-		else
-		{
-		    /* Don't know how to connect the route segments. */
-		    /* End the original route and start a new one. */
-		    defWriteCoord(defdata,
-				defdata->x - ((defdata->orient == GEO_EAST) ?
-				defdata->extlen : 0),
-				defdata->y - ((defdata->orient == GEO_NORTH) ?
-				defdata->extlen : 0), defdata->orient);
-		    fprintf(f, "\n      NEW %s", lefName);
-		    if (defdata->specialmode != DO_REGULAR) {
-			fprintf(f, " ");
-			defdata->outcolumn++;
-			defWriteRouteWidth(defdata, routeWidth);
-		    }
-		    defdata->outcolumn = 10 + strlen(lefName);
-		    defWriteCoord(defdata,
-				x1 + ((orient == GEO_EAST) ?  extlen : 0),
-				y1 + ((orient == GEO_NORTH) ?  extlen : 0),
-				GEO_CENTER);
-		}
-	    }
-	    else	/* last record was a via */
-	    {
-		/* Continuing route from via to other connecting layer type */
-		/* Bend to meet via center---insert extra segment */
-
-		if ((orient == GEO_NORTH) && (x1 != defdata->x))
-		    defWriteCoord(defdata, x1, defdata->y, GEO_EAST);
-
-		else if ((orient == GEO_EAST) && (y1 != defdata->y))
-		    defWriteCoord(defdata, defdata->x, y1, GEO_NORTH);
-	    }
-	}
-    }
-
-    /* After a contact type, the route coordinates may continue in the	*/
-    /* routing type connected by the contact to the type that was	*/
-    /* previously seen connected to the contact.			*/
-
-    /* NOTE!  The above comment matches the example on page 203 of the	*/
-    /* LEF/DEF reference manual.  However, it is obvious that it is	*/
-    /* logically fallacious.  A via can be declared to be multiple	*/
-    /* types, and there is no way to know which type continues the	*/
-    /* route without it being explicitly stated.  Nevertheless, that	*/
-    /* is the way it's implemented. . .					*/
-
-    if ((orient == GEO_CENTER) && (rtype != TT_SPACE) && (r2type != TT_SPACE))
-	defdata->type = r2type;
-    else if (orient == GEO_CENTER)
-	defdata->type = TT_SPACE;
-    else
-	defdata->type = ttype;
-
-    defdata->x = x2;
-    defdata->y = y2;
-    defdata->extlen = extlen;
-    defdata->tile = tile;
-    defdata->orient = orient;
-    return 0;	/* Keep going */
-}
-
 /*
  *------------------------------------------------------------
  *
@@ -1661,57 +1897,108 @@ int
 defCountVias(
     CellDef *rootDef,
     LefMapping *MagicToLefTable,
-    HashTable *defViaTable,
+    HashTable *defViaTable,	/* Filled with the via at each position */
+    HashTable *defViaNames,	/* Filled with each different via */
     float oscale)
 {
-    TileTypeBitMask contactMask, *rmask;
-    TileType ttype, stype;
+    TileTypeBitMask contactMask;
+    TileType ttype;
     int pNum;
     CViaData cviadata;
-
-    /* Forward declaration */
-    int defCountViaFunc(Tile *tile, TileType dinfo, CViaData *cviadata);
 
     cviadata.scale = oscale;
     cviadata.total = 0;
     cviadata.MagicToLefTbl = MagicToLefTable;
     cviadata.defViaTable = defViaTable;
+    cviadata.defViaNames = defViaNames;
     cviadata.def = rootDef;
 
-    for (pNum = PL_SELECTBASE; pNum < DBNumPlanes; pNum++)
+    defAllocPlanes();
+
+    TTMaskZero(&contactMask);
+    for (ttype = TT_TECHDEPBASE; ttype < DBNumTypes; ttype++)
+	if (DBIsContact(ttype))
+	    TTMaskSetType(&contactMask, ttype);
+
+    for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
     {
-        /* Only search for contacts that are on their *home* plane */
+	/* Copy all contacts to a plane of their own, with stacked	*/
+	/* contacts replaced by the contact type that belongs to this	*/
+	/* plane.  Then there is one tile for each contact area.	*/
 
-	TTMaskZero(&contactMask);
-	for (ttype = TT_TECHDEPBASE; ttype < DBNumUserLayers; ttype++)
-	    if (DBIsContact(ttype) && TTMaskHasType(&DBPlaneTypes[pNum], ttype))
-		TTMaskSetType(&contactMask, ttype);
-
-	/* Also search all stacked types whose residue contact types	*/
-	/* are in the mask just generated.				*/
-
-	for (ttype = DBNumUserLayers; ttype < DBNumTypes; ttype++)
-	{
-	    if (!DBIsContact(ttype)) continue;
-	    rmask = DBResidueMask(ttype);
-	    for (stype = TT_TECHDEPBASE; stype < DBNumUserLayers; stype++)
-		if (TTMaskHasType(rmask, stype))
-		{
-		    TTMaskSetType(&contactMask, ttype);
-		    break;
-		}
-	}
-	cviadata.mask = &contactMask;
 	cviadata.plane = pNum;
-
 	DBSrPaintArea((Tile *)NULL, rootDef->cd_planes[pNum],
 			&TiPlaneRect, &contactMask,
+			defYankViaFunc, (ClientData)&cviadata);
+
+	DBSrPaintArea((Tile *)NULL, defViaPlanes[pNum],
+			&TiPlaneRect, &DBAllButSpaceBits,
 			defCountViaFunc, (ClientData)&cviadata);
+
+	DBClearPaintPlane(defViaPlanes[pNum]);
     }
     return cviadata.total;
 }
 
-/* Simple callback function used by defCountViaFunc */
+/*
+ *------------------------------------------------------------
+ *
+ * defYankViaFunc --
+ *
+ *	Callback function used by defCountVias() to copy contacts
+ *	into defViaPlanes[].
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Paints into the plane.
+ *
+ *------------------------------------------------------------
+ */
+
+int
+defYankViaFunc(
+    Tile *tile,
+    TileType dinfo,		/* Split tile information */
+    ClientData cdata)
+{
+    CViaData *cviadata = (CViaData *)cdata;
+    TileType ttype, ctype;
+    Rect r;
+
+    if (IsSplit(tile))
+	ttype = (dinfo & TT_SIDE) ? SplitRightType(tile) : SplitLeftType(tile);
+    else
+	ttype = TiGetType(tile);
+
+    ctype = defHomeContact(ttype, cviadata->plane);
+    if (ctype == TT_SPACE) return 0;
+
+    /* Do not output undefined LEF layers */
+    if (cviadata->MagicToLefTbl[ctype].lefName == NULL) return 0;
+
+    TiToRect(tile, &r);
+    DBPaintPlane(defViaPlanes[cviadata->plane], &r, DBStdWriteTbl(ctype),
+		(PaintUndoInfo *)NULL);
+    return 0;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defCheckFunc --
+ *
+ *	Simple callback function used by defHasMetal().
+ *
+ * Results:
+ *	Always returns 1 to stop the search.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
 
 int
 defCheckFunc(
@@ -1722,141 +2009,89 @@ defCheckFunc(
     return 1;
 }
 
-/* Callback function used by defCountVias */
+/*
+ *------------------------------------------------------------
+ *
+ * defHasMetal --
+ *
+ *	Check if the area around a contact is completely covered by
+ *	material that connects to the given type.
+ *
+ * Results:
+ *	TRUE if the area is covered.
+ *
+ * Side Effects:
+ *	None.
+ *
+ *------------------------------------------------------------
+ */
+
+static bool
+defHasMetal(
+    CellDef *def,
+    TileType ttype,
+    Rect *area,			/* Contact area */
+    int xdist, int ydist)	/* Distances around the area */
+{
+    Rect r;
+
+    r.r_xbot = area->r_xbot - xdist;
+    r.r_xtop = area->r_xtop + xdist;
+    r.r_ybot = area->r_ybot - ydist;
+    r.r_ytop = area->r_ytop + ydist;
+
+    return (DBSrPaintArea((Tile *)NULL, def->cd_planes[DBPlane(ttype)], &r,
+		&DBNotConnectTbl[ttype], defCheckFunc, (ClientData)NULL) == 0)
+		? TRUE : FALSE;
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defCountViaFunc --
+ *
+ *	Callback function used by defCountVias() for each contact
+ *	area.  Vias of the same type and size, and with the same
+ *	metal around them, use the same definition.
+ *
+ *	The definition includes the metal that the design rules
+ *	require around the contact, but only if the layout has it.
+ *	It may not, for example, where the metal is part of a
+ *	standard cell's pin.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side Effects:
+ *	Adds entries to the hash tables.
+ *
+ *------------------------------------------------------------
+ */
 
 int
 defCountViaFunc(
     Tile *tile,
     TileType dinfo,		/* (unused) */
-    CViaData *cviadata)
+    ClientData cdata)
 {
-    TileType ttype = TiGetType(tile), ctype, rtype;
-    TileTypeBitMask *rmask, *rmask2;
-    Tile *tp;
-    const char *lname;
-    char vname[100], posstr[24];
-    Rect r, r2, rorig;
-    int w, h, offx, offy, sdist, lorient, horient;
-    int ldist, hdist, sldist, shdist, pNum;
-    TileType ltype, htype;
+    CViaData *cviadata = (CViaData *)cdata;
+    TileType ctype = TiGetType(tile), rtype;
+    TileTypeBitMask *rmask = DBResidueMask(ctype);
+    const char *lname = cviadata->MagicToLefTbl[ctype].lefName;
+    char vname[256], posstr[DEF_POSSIZE], orient[3];
+    Rect r, rorig;
+    int w, h, offx, offy, n, i;
+    int sdist, ddist;
+    struct {
+	TileType type;
+	int xdist, ydist;
+    } metal[2];
     float oscale = cviadata->scale;
     lefLayer *lefl;
     LinkedRect *newlr;
-    CellDef *def = cviadata->def;
     HashEntry *he;
-    HashTable *defViaTable = cviadata->defViaTable;
-    LefMapping *MagicToLefTable = cviadata->MagicToLefTbl;
 
-    /* Techfiles are allowed not to declare a LEF entry, in which */
-    /* case we would need to initialize the hash table.		  */
-    if (LefInfo.ht_table == (HashEntry **) NULL) LefTechInit();
-
-    /* If type is a stacked contact, find the residue on the search plane */
-    if (ttype >= DBNumUserLayers)
-    {
-	rmask = DBResidueMask(ttype);
-	for (ctype = TT_TECHDEPBASE; ctype < DBNumUserLayers; ctype++)
-	    if (TTMaskHasType(rmask, ctype))
-		if (DBPlane(ctype) == cviadata->plane)
-		    break;
-	if (ctype == DBNumUserLayers)
-	    return 1;			/* Error condition */
-    }
-    else
-    {
-	rmask = NULL;
-	ctype = ttype;
-    }
-
-    /* Generate a via name from the layer name and tile size */
-
-    lname = MagicToLefTable[ctype].lefName;
-    if (lname == NULL) return 0;    /* Do not output undefined LEF layers */
     TiToRect(tile, &r);
-
-    /* Boundary search.  WARNING:  This code is quite naive.  The	*/
-    /* assumption is that all contacts are rectangular, and therefore	*/
-    /* any contact area consisting of multiple tiles must be an amalgam	*/
-    /* of regular and/or stacked types.  This whole thing should be	*/
-    /* replaced by calls to generate layers via the CIF/Calma code.	*/
-
-    /* If any matching tile exists to left or bottom, then return	*/
-    /* immediately.  Only expand areas for which this is the bottom and	*/
-    /* left-most contact tile.						*/
-
-    /* Left */
-    for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
-    {
-	rtype = TiGetRightType(tp);
-	if (rtype == ctype)
-	    return 0;
-	else if (rtype >= DBNumUserLayers)
-	{
-	    rmask2 = DBResidueMask(rtype);
-	    if (TTMaskHasType(rmask2, ctype))
-		return 0;
-	}
-    }
-
-    /* Bottom */
-    for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
-    {
-	rtype = TiGetTopType(tp);
-	if (rtype == ctype)
-	    return 0;
-	else if (rtype >= DBNumUserLayers)
-	{
-	    rmask2 = DBResidueMask(rtype);
-	    if (TTMaskHasType(rmask2, ctype))
-		return 0;
-	}
-    }
-
-    /* Expand to top and right until the whole contact area has been found */
-
-    /* Top */
-    for (tp = RT(tile); ; tp = RT(tp))
-    {
-	rtype = TiGetBottomType(tp);
-	if (rtype == ctype)
-	{
-	    TiToRect(tp, &r2);
-	    GeoInclude(&r2, &r);
-	}
-	else if (rtype >= DBNumUserLayers)
-	{
-	    rmask2 = DBResidueMask(rtype);
-	    if (TTMaskHasType(rmask2, ctype))
-	    {
-	    	TiToRect(tp, &r2);
-	    	GeoInclude(&r2, &r);
-	    }
-	    else break;
-	}
-	else break;
-    }
-
-    /* Right */
-    for (tp = TR(tile); ; tp = TR(tp))
-    {
-	rtype = TiGetLeftType(tp);
-	if (rtype == ctype)
-	{
-	    TiToRect(tp, &r2);
-	    GeoInclude(&r2, &r);
-	}
-	else if (rtype >= DBNumUserLayers)
-	{
-	    rmask2 = DBResidueMask(rtype);
-	    if (TTMaskHasType(rmask2, ctype))
-	    {
-		TiToRect(tp, &r2);
-		GeoInclude(&r2, &r);
-	    }
-	    else break;
-	}
-	else break;
-    }
 
     /* All values for the via rect are in 1/2 lambda to account */
     /* for a centerpoint not on the internal grid.		*/
@@ -1878,70 +2113,58 @@ defCountViaFunc(
     r.r_xtop = -offx + w;
     r.r_ytop = -offy + h;
 
-    /* If the via type has directional surround rules, then determine	*/
-    /* the orientation of the lower and upper metal layers and add a	*/
-    /* suffix to the via name.						*/
+    /* Find the metal around the contact on the (at most two) layers	*/
+    /* that it connects.  If the design rules require more metal in one	*/
+    /* direction, then determine the orientation.  Add a suffix to the	*/
+    /* via name for each layer:  "h" or "v" for metal that is wider in	*/
+    /* that direction, "x" for the same distance all around, or "n" for	*/
+    /* none.  There is no suffix if both are the same all around.	*/
 
-    rmask = DBResidueMask(ctype);
-    ldist = hdist = 0;
-    ltype = htype = TT_SPACE;
-    for (rtype = TT_TECHDEPBASE; rtype < DBNumUserLayers; rtype++)
+    n = 0;
+    for (rtype = TT_TECHDEPBASE; (rtype < DBNumUserLayers) && (n < 2); rtype++)
 	if (TTMaskHasType(rmask, rtype))
 	{
+	    metal[n].type = rtype;
+	    metal[n].xdist = metal[n].ydist = 0;
+	    orient[n] = 'x';
+
 	    sdist = DRCGetDefaultLayerSurround(ctype, rtype);
-	    if (ltype == TT_SPACE)
-		sldist = sdist;
-	    else
-		shdist = sdist;
+	    ddist = DRCGetDirectionalLayerSurround(ctype, rtype);
+	    if (sdist < 0) sdist = 0;
+	    if (ddist < 0) ddist = 0;
 
-	    sdist = DRCGetDirectionalLayerSurround(ctype, rtype);
-	    if (ltype == TT_SPACE)
+	    if ((ddist > 0) && defHasMetal(cviadata->def, rtype, &rorig,
+			sdist + ddist, sdist))
 	    {
-		ldist = sdist;
-		ltype = rtype;
+		orient[n] = 'h';
+		metal[n].xdist = sdist + ddist;
+		metal[n].ydist = sdist;
 	    }
-	    else
+	    else if ((ddist > 0) && defHasMetal(cviadata->def, rtype, &rorig,
+			sdist, sdist + ddist))
 	    {
-		hdist = sdist;
-		htype = rtype;
-		break;
+		orient[n] = 'v';
+		metal[n].xdist = sdist;
+		metal[n].ydist = sdist + ddist;
 	    }
+	    else if (sdist > 0)
+	    {
+		if (defHasMetal(cviadata->def, rtype, &rorig, sdist, sdist))
+		    metal[n].xdist = metal[n].ydist = sdist;
+		else
+		    orient[n] = 'n';
+	    }
+	    n++;
 	}
-    lorient = horient = 0;
-    if (ldist > 0)
-    {
-	r2.r_ybot = rorig.r_ybot - sldist;
-	r2.r_ytop = rorig.r_ytop + sldist;
-	r2.r_xbot = rorig.r_xbot - ldist + sldist;
-	r2.r_xtop = rorig.r_xtop + ldist + sldist;
-	pNum = DBPlane(ltype);
-	lorient = DBSrPaintArea((Tile *)NULL, def->cd_planes[pNum], &r2,
-			&DBNotConnectTbl[ltype], defCheckFunc,
-			(ClientData)NULL);
-    }
-    if (hdist > 0)
-    {
-	r2.r_ybot = rorig.r_ybot - shdist;
-	r2.r_ytop = rorig.r_ytop + shdist;
-	r2.r_xbot = rorig.r_xbot - hdist + shdist;
-	r2.r_xtop = rorig.r_xtop + hdist + shdist;
-	pNum = DBPlane(htype);
-	horient = DBSrPaintArea((Tile *)NULL, def->cd_planes[pNum], &r2,
-			&DBNotConnectTbl[htype], defCheckFunc,
-			(ClientData)NULL);
-    }
-    if ((ldist > 0) || (hdist > 0))
-    {
-	sprintf(vname, "%s_%.10g_%.10g_%c%c", lname,
-			((float)offx * oscale), ((float)offy * oscale),
-			(ldist == 0) ? 'x' : (lorient == 0) ? 'h' : 'v',
-			(hdist == 0) ? 'x' : (horient == 0) ? 'h' : 'v');
-    }
-    else
-	sprintf(vname, "%s_%.10g_%.10g", lname,
-			((float)offx * oscale), ((float)offy * oscale));
+    orient[n] = '\0';
 
-    he = HashFind(&LefInfo, vname);
+    if (strspn(orient, "x") == n) orient[0] = '\0';
+
+    snprintf(vname, sizeof(vname), "%s_%.10g_%.10g%s%s", lname,
+			((float)offx * oscale), ((float)offy * oscale),
+			(orient[0] == '\0') ? "" : "_", orient);
+
+    he = HashFind(cviadata->defViaNames, vname);
     lefl = (lefLayer *)HashGetValue(he);
     if (lefl == NULL)
     {
@@ -1953,65 +2176,28 @@ defCountViaFunc(
 	lefl->info.via.area = r;
 	lefl->info.via.cell = (CellDef *)NULL;
 	lefl->info.via.lr = (LinkedRect *)NULL;
-	lefl->refCnt = 0;	/* These entries will be removed after writing */
+	lefl->info.via.obsType = -1;
+	lefl->refCnt = 1;
 	HashSetValue(he, lefl);
 	lefl->canonName = (const char *)he->h_key.h_name;
 
-	if ((sldist > 0) || (ldist > 0))
+	for (i = 0; i < n; i++)
 	{
+	    if ((metal[i].xdist == 0) && (metal[i].ydist == 0)) continue;
+
 	    newlr = (LinkedRect *)mallocMagic(sizeof(LinkedRect));
 	    newlr->r_next = lefl->info.via.lr;
 	    lefl->info.via.lr = newlr;
-	    newlr->r_type = ltype;
-	    r2.r_xbot = r.r_xbot - 2 * sldist;
-	    r2.r_xtop = r.r_xtop + 2 * sldist;
-	    r2.r_ybot = r.r_ybot - 2 * sldist;
-	    r2.r_ytop = r.r_ytop + 2 * sldist;
-	    if (ldist > 0)
-	    {
-		if (lorient == 0)
-		{
-		    r2.r_xbot -= 2 * ldist;
-		    r2.r_xtop += 2 * ldist;
-		}
-		else
-		{
-		    r2.r_ybot -= 2 * ldist;
-		    r2.r_ytop += 2 * ldist;
-		}
-	    }
-	    newlr->r_r = r2;
-	}
-	if ((shdist > 0) || (hdist > 0))
-	{
-	    newlr = (LinkedRect *)mallocMagic(sizeof(LinkedRect));
-	    newlr->r_next = lefl->info.via.lr;
-	    lefl->info.via.lr = newlr;
-	    newlr->r_type = htype;
-	    r2.r_xbot = r.r_xbot - 2 * shdist;
-	    r2.r_xtop = r.r_xtop + 2 * shdist;
-	    r2.r_ybot = r.r_ybot - 2 * shdist;
-	    r2.r_ytop = r.r_ytop + 2 * shdist;
-	    if (hdist > 0)
-	    {
-		if (horient == 0)
-		{
-		    r2.r_xbot -= 2 * hdist;
-		    r2.r_xtop += 2 * hdist;
-		}
-		else
-		{
-		    r2.r_ybot -= 2 * hdist;
-		    r2.r_ytop += 2 * hdist;
-		}
-	    }
-	    newlr->r_r = r2;
+	    newlr->r_type = metal[i].type;
+	    newlr->r_r.r_xbot = r.r_xbot - 2 * metal[i].xdist;
+	    newlr->r_r.r_xtop = r.r_xtop + 2 * metal[i].xdist;
+	    newlr->r_r.r_ybot = r.r_ybot - 2 * metal[i].ydist;
+	    newlr->r_r.r_ytop = r.r_ytop + 2 * metal[i].ydist;
 	}
     }
     /* Record this tile position in the contact hash table */
-    sprintf(posstr, "%s_%d_%d", DBPlaneShortName(DBPlane(ctype)),
-		rorig.r_xbot, rorig.r_ybot);
-    he = HashFind(defViaTable, posstr);
+    defViaPosition(posstr, cviadata->plane, rorig.r_xbot, rorig.r_ybot);
+    he = HashFind(cviadata->defViaTable, posstr);
     HashSetValue(he, lefl);
 
     /* TxPrintf("Via name \"%s\" hashed as \"%s\"\n", lefl->canonName, posstr); */
@@ -2045,7 +2231,7 @@ defGetType(
 {
     HashSearch hs;
     HashEntry *he;
-    lefLayer *lefl;
+    lefLayer *lefl, *vialefl = (lefLayer *)NULL;
     int contact = DBIsContact(ttype) ? CLASS_VIA : CLASS_ROUTE;
 
     /* Pick up information from the original LefInfo hash table	*/
@@ -2065,10 +2251,25 @@ defGetType(
 			((contact == CLASS_ROUTE) && (lefl->lefClass == CLASS_MASTER))))
 		if ((lefl->type == ttype) || (lefl->obsType == ttype))
 		{
+		    /* Entries for vias read from LEF or DEF files have	*/
+		    /* the same type as the cut layer, but the name is	*/
+		    /* that of the via.  Look for the layer first.	*/
+
+		    if ((contact == CLASS_VIA) && (lefl->info.via.lr != NULL))
+		    {
+			vialefl = lefl;
+			continue;
+		    }
 		    if (lefptr) *lefptr = lefl;
 		    return lefl->canonName;
 		}
 	}
+    }
+
+    if (vialefl != NULL)
+    {
+	if (lefptr) *lefptr = vialefl;
+	return vialefl->canonName;
     }
 
     /* If we got here, there is no entry;  return NULL. */
@@ -2100,7 +2301,8 @@ defWriteVias(
     FILE *f,				/* File to write to */
     CellDef *rootDef,			/* Cell definition to use */
     float oscale,			/* Output scale factor */
-    LefMapping *lefMagicToLefLayer)
+    LefMapping *lefMagicToLefLayer,
+    HashTable *defViaNames)		/* Vias to write */
 {
     HashSearch hs;
     HashEntry *he;
@@ -2111,149 +2313,177 @@ defWriteVias(
     LinkedRect *lr;
     float cscale;
 
-    /* Pick up information from the LefInfo hash table	*/
-    /* created by fucntion defCountVias()		*/
+    /* Use the information created by defCountVias() */
 
-    if (LefInfo.ht_table != (HashEntry **) NULL)
+    cscale = CIFGetOutputScale(1);
+
+    HashStartSearch(&hs);
+    while ((he = HashNext(defViaNames, &hs)))
     {
-	cscale = CIFGetOutputScale(1);
+	int size, sep, border;
 
-	HashStartSearch(&hs);
-	while ((he = HashNext(&LefInfo, &hs)))
-	{
-	    int size, sep, border;
-	    const char *us1, *us2;
-	    lefl = (lefLayer *)HashGetValue(he);
-	    if (!lefl) continue;
+	lefl = (lefLayer *)HashGetValue(he);
+	if (!lefl) continue;
 
-	    /* Only count the generated vias of the type name_sizex_sizey */
+	fprintf(f, "   - %s", (char *)lefl->canonName);
 
-	    if ((us1 = strchr(lefl->canonName, '_')) == NULL ||
-	    		(us2 = strrchr(lefl->canonName, '_')) == us1)
-		continue;
+	/* Generate squares for the area as determined	*/
+	/* by the cifoutput section of the tech file	*/
 
-	    if (lefl->lefClass == CLASS_VIA)
+	rMask = DBResidueMask(lefl->type);
+	for (ttype = TT_TECHDEPBASE; ttype < DBNumUserLayers; ttype++)
+	    if (TTMaskHasType(rMask, ttype) &&
+			(lefMagicToLefLayer[ttype].lefName != NULL))
 	    {
-		fprintf(f, "   - %s", (char *)lefl->canonName);
+		r = &lefl->info.via.area;
 
-		/* Generate squares for the area as determined	*/
-		/* by the cifoutput section of the tech file	*/
+		/* If an lr entry was made, then it includes	*/
+		/* any required surround distance, so use that	*/
+		/* rectangle instead of the via area.		*/
 
-		rMask = DBResidueMask(lefl->type);
-		for (ttype = TT_TECHDEPBASE; ttype < DBNumUserLayers; ttype++)
-		    if (TTMaskHasType(rMask, ttype))
-		    {
-			r = &lefl->info.via.area;
+		for (lr =lefl->info.via.lr; lr; lr = lr->r_next)
+		    if (lr->r_type == ttype)
+			r = &lr->r_r;
 
-			/* If an lr entry was made, then it includes	*/
-			/* any required surround distance, so use that	*/
-			/* rectangle instead of the via area.		*/
+		fprintf(f, "\n      + RECT %s ( %.10g %.10g ) ( %.10g %.10g )",
+			lefMagicToLefLayer[ttype].lefName,
+			(float)(r->r_xbot) * oscale / 2,
+			(float)(r->r_ybot) * oscale / 2,
+			(float)(r->r_xtop) * oscale / 2,
+			(float)(r->r_ytop) * oscale / 2);
+	    }
 
-			for (lr =lefl->info.via.lr; lr; lr = lr->r_next)
-			    if (lr->r_type == ttype)
-				r = &lr->r_r;
+	/* Handle the contact cuts.	*/
 
-			fprintf(f, "\n      + RECT %s ( %.10g %.10g ) ( %.10g %.10g )",
-				lefMagicToLefLayer[ttype].lefName,
-				(float)(r->r_xbot) * oscale / 2,
-				(float)(r->r_ybot) * oscale / 2,
-				(float)(r->r_xtop) * oscale / 2,
-				(float)(r->r_ytop) * oscale / 2);
-		    }
+	if (CIFGetContactSize(lefl->type, &size, &sep, &border))
+	{
+	    int i, j, nAc, nUp, pitch, left;
+	    Rect square, rect = lefl->info.via.area, *r;
+	    r = &rect;
 
-		/* Handle the contact cuts.	*/
+	    /* Scale contact dimensions to the output units */
+	    size *= oscale;
+	    sep *= oscale;
+	    border *= oscale;
 
-		if (CIFGetContactSize(lefl->type, &size, &sep, &border))
+	    size /= cscale;
+	    sep /= cscale;
+	    border /= cscale;
+
+	    /* Scale the area to output units */
+	    r->r_xbot *= oscale;
+	    r->r_ybot *= oscale;
+	    r->r_xtop *= oscale;
+	    r->r_ytop *= oscale;
+
+	    r->r_xbot /= 2;
+	    r->r_ybot /= 2;
+	    r->r_xtop /= 2;
+	    r->r_ytop /= 2;
+
+	    pitch = size + sep;
+	    nAc = (r->r_xtop - r->r_xbot + sep - (2 * border)) / pitch;
+	    if (nAc == 0)
+	    {
+		left = (r->r_xbot + r->r_xtop - size) / 2;
+		nAc = 1;
+		if (left < r->r_xbot)
 		{
-		    int i, j, nAc, nUp, pitch, left;
-		    Rect square, rect = lefl->info.via.area, *r;
-		    r = &rect;
-
-		    /* Scale contact dimensions to the output units */
-		    size *= oscale;
-		    sep *= oscale;
-		    border *= oscale;
-
-		    size /= cscale;
-		    sep /= cscale;
-		    border /= cscale;
-
-		    /* Scale the area to output units */
-		    r->r_xbot *= oscale;
-		    r->r_ybot *= oscale;
-		    r->r_xtop *= oscale;
-		    r->r_ytop *= oscale;
-
-		    r->r_xbot /= 2;
-		    r->r_ybot /= 2;
-		    r->r_xtop /= 2;
-		    r->r_ytop /= 2;
-
-		    pitch = size + sep;
-		    nAc = (r->r_xtop - r->r_xbot + sep - (2 * border)) / pitch;
-		    if (nAc == 0)
-		    {
-			left = (r->r_xbot + r->r_xtop - size) / 2;
-			nAc = 1;
-			if (left < r->r_xbot)
-			{
-			    TxError("Warning: via size is %d but area width is %d!\n",
-					size, (r->r_xtop - r->r_xbot));
-			}
-		    }
-		    else
-			left = (r->r_xbot + r->r_xtop + sep - (nAc * pitch)) / 2;
-
-		    nUp = (r->r_ytop - r->r_ybot + sep - (2 * border)) / pitch;
-		    if (nUp == 0)
-		    {
-			square.r_ybot = (r->r_ybot + r->r_ytop - size) / 2;
-			nUp = 1;
-			if (square.r_ybot >= r->r_ybot)
-			{
-			    TxError("Warning: via size is %d but area height is %d!\n",
-					size, (r->r_ytop - r->r_ybot));
-			}
-		    }
-		    else
-			square.r_ybot = (r->r_ybot + r->r_ytop + sep - (nUp * pitch)) / 2;
-
-		    for (i = 0; i < nUp; i++)
-		    {
-			square.r_ytop = square.r_ybot + size;
-			square.r_xbot = left;
-			for (j = 0; j < nAc; j++)
-			{
-			     square.r_xtop = square.r_xbot + size;
-
-			     fprintf(f, "\n      + RECT %s ( %.10g %.10g ) "
-					"( %.10g %.10g )",
-					lefMagicToLefLayer[lefl->type].lefName,
-					(float)(square.r_xbot),
-					(float)(square.r_ybot),
-					(float)(square.r_xtop),
-					(float)(square.r_ytop));
-			     square.r_xbot += pitch;
-			}
-			square.r_ybot += pitch;
-		    }
+		    TxError("Warning: via size is %d but area width is %d!\n",
+				size, (r->r_xtop - r->r_xbot));
 		}
-		else
-		    /* If we can't find the CIF/GDS parameters for cut	*/
-		    /* generation, then output a single rectangle the	*/
-		    /* size of the contact tile.			*/
+	    }
+	    else
+		left = (r->r_xbot + r->r_xtop + sep - (nAc * pitch)) / 2;
+
+	    nUp = (r->r_ytop - r->r_ybot + sep - (2 * border)) / pitch;
+	    if (nUp == 0)
+	    {
+		square.r_ybot = (r->r_ybot + r->r_ytop - size) / 2;
+		nUp = 1;
+		if (square.r_ybot < r->r_ybot)
 		{
-		    fprintf(f, "\n      + RECT %s ( %.10g %.10g ) ( %.10g %.10g )",
-			lefMagicToLefLayer[lefl->type].lefName,
-			(float)(lefl->info.via.area.r_xbot) * oscale / 2,
-			(float)(lefl->info.via.area.r_ybot) * oscale / 2,
-			(float)(lefl->info.via.area.r_xtop) * oscale / 2,
-			(float)(lefl->info.via.area.r_ytop) * oscale / 2);
-	 	}
-		fprintf(f, " ;\n");
+		    TxError("Warning: via size is %d but area height is %d!\n",
+				size, (r->r_ytop - r->r_ybot));
+		}
+	    }
+	    else
+		square.r_ybot = (r->r_ybot + r->r_ytop + sep - (nUp * pitch)) / 2;
+
+	    for (i = 0; i < nUp; i++)
+	    {
+		square.r_ytop = square.r_ybot + size;
+		square.r_xbot = left;
+		for (j = 0; j < nAc; j++)
+		{
+		     square.r_xtop = square.r_xbot + size;
+
+		     fprintf(f, "\n      + RECT %s ( %.10g %.10g ) "
+				"( %.10g %.10g )",
+				lefMagicToLefLayer[lefl->type].lefName,
+				(float)(square.r_xbot),
+				(float)(square.r_ybot),
+				(float)(square.r_xtop),
+				(float)(square.r_ytop));
+		     square.r_xbot += pitch;
+		}
+		square.r_ybot += pitch;
 	    }
 	}
+	else
+	    /* If we can't find the CIF/GDS parameters for cut	*/
+	    /* generation, then output a single rectangle the	*/
+	    /* size of the contact tile.			*/
+	{
+	    fprintf(f, "\n      + RECT %s ( %.10g %.10g ) ( %.10g %.10g )",
+		lefMagicToLefLayer[lefl->type].lefName,
+		(float)(lefl->info.via.area.r_xbot) * oscale / 2,
+		(float)(lefl->info.via.area.r_ybot) * oscale / 2,
+		(float)(lefl->info.via.area.r_xtop) * oscale / 2,
+		(float)(lefl->info.via.area.r_ytop) * oscale / 2);
+	}
+	fprintf(f, " ;\n");
     }
+}
+
+/*
+ *------------------------------------------------------------
+ *
+ * defFreeVias --
+ *
+ *	Free the via definitions made by defCountVias().
+ *
+ * Results:
+ *	None.
+ *
+ * Side Effects:
+ *	Memory deallocation, including the hash table.
+ *
+ *------------------------------------------------------------
+ */
+
+static void
+defFreeVias(
+    HashTable *defViaNames)
+{
+    HashSearch hs;
+    HashEntry *he;
+    lefLayer *lefl;
+    LinkedRect *lr;
+
+    HashStartSearch(&hs);
+    while ((he = HashNext(defViaNames, &hs)))
+    {
+	lefl = (lefLayer *)HashGetValue(he);
+	if (!lefl) continue;
+
+	free_magic1_t mm1 = freeMagic1_init();
+	for (lr = lefl->info.via.lr; lr != NULL; lr = lr->r_next)
+	    freeMagic1(&mm1, lr);
+	freeMagic1_end(&mm1);
+	freeMagic(lefl);
+    }
+    HashKill(defViaNames);
 }
 
 /*
@@ -2974,7 +3204,7 @@ DefWriteCell(
     char *outName,		/* Name of output file, or NULL. */
     bool allSpecial,		/* Treat all nets as SPECIALNETS? */
     int units,			/* Force units to this value (default 1000) */
-    bool analRetentive)		/* Force compatibility with stupid tools */
+    bool simpleRules)		/* Only list changed layers in non-default rules */
 {
     char *filename, *filename1, *filename2;
     char line[2048];
@@ -2982,7 +3212,7 @@ DefWriteCell(
     NetCount nets;
     int total, numrules;
     float scale;
-    HashTable defViaTable;
+    HashTable defViaTable, defViaNames;
 
     LefMapping *lefMagicToLefLayer;
     HashEntry *he;
@@ -3030,14 +3260,16 @@ DefWriteCell(
     defWriteHeader(def, f, scale, units);
 
     HashInit(&defViaTable, 256, HT_STRINGKEYS);
+    HashInit(&defViaNames, 32, HT_STRINGKEYS);
 
     lefMagicToLefLayer = defMakeInverseLayerMap(LAYER_MAP_VIAS);
 
     /* Vias---magic contact areas are reported as vias. */
-    total = defCountVias(def, lefMagicToLefLayer, &defViaTable, scale);
+    total = defCountVias(def, lefMagicToLefLayer, &defViaTable,
+		&defViaNames, scale);
     fprintf(f, "VIAS %d ;\n", total);
     if (total > 0)
-	defWriteVias(f, def, scale, lefMagicToLefLayer);
+	defWriteVias(f, def, scale, lefMagicToLefLayer, &defViaNames);
     fprintf(f, "END VIAS\n\n");
 
     /* Components (i.e., cell uses) */
@@ -3113,62 +3345,80 @@ DefWriteCell(
 	    nrules = (LefRules *)HashGetValue(he);
 	    fprintf(f, "  - %s", nrules->name);
 
-	    if (analRetentive)
-	    {
-		/* Some tools can crash or throw an error if all layers
-		 * are not represented in the non-default rule, which
-		 * is an anal retentive interpretation of the DEF spec.
-		 */
-		if (LefInfo.ht_table != (HashEntry **)NULL)
-		{
-		    HashSearch hs2;
-		    HashEntry *he2;
-		    lefLayer *lefl2;
-
-		    HashStartSearch(&hs2);
-		    while ((he2 = HashNext(&LefInfo, &hs2)))
-		    {
-			lefl2 = (lefLayer *)HashGetValue(he2);
-			if (lefl2->lefClass == CLASS_ROUTE)
-			{
-			    /* Avoid duplicate entries per route layer */
-			    if (lefl2->refCnt < 0) continue;
-			    lefl2->refCnt = -lefl2->refCnt;
-
-			    /* Ignore obstruction layers */
-			    if (lefl2->type == -1) continue;
-
-			    /* Only output rules here for routing layers that
-			     * are not represented in the non-default ruleset.
-			     */
-	    		    for (rule = nrules->rule; rule; rule = rule->next)
-				if (lefl2->type == rule->lefInfo->type)
-				    break;
-			    if (rule != NULL) continue;
-			    fprintf(f, "\n     + LAYER %s WIDTH %.10g",
-					lefl2->canonName, 
-					(float)(lefl2->info.route.width) * scale);
-			}
-		    }
-
-		    /* Put the reference counts back to the way they were */
-		    HashStartSearch(&hs2);
-		    while ((he2 = HashNext(&LefInfo, &hs2)))
-		    {
-			lefl2 = (lefLayer *)HashGetValue(he2);
-			if (lefl2->refCnt < 0)
-			    lefl2->refCnt = -lefl2->refCnt;
-		    }
-		}
-	    }
-
 	    for (rule = nrules->rule; rule; rule = rule->next)
 	    {
 		fprintf(f, "\n     + LAYER %s WIDTH %.10g",
-			nrules->rule->lefInfo->canonName, 
-			((float)nrules->rule->width * scale));
-		if (nrules->rule->extend > 0)
-	    	    fprintf(f, " WIREEXT %.10g", (float)nrules->rule->extend / 2.0);
+			rule->lefInfo->canonName, (float)rule->width * scale);
+		if (rule->extend > 0)
+		    fprintf(f, " WIREEXT %.10g",
+				(float)rule->extend * scale / 2.0);
+	    }
+
+	    /* The DEF specification says that every non-default rule must
+	     * specify a width for every routing layer, so follow the layers
+	     * of the rule with all of the others at their default widths.
+	     * If a technology LEF file was read, then ignore layers which
+	     * are only in the technology file, since other tools do not
+	     * know about them.
+	     *
+	     * With "simpleRules", leave them out:  a layer that is not in
+	     * the rule has its default width, which is all that a reader
+	     * needs to know.
+	     */
+	    if (!simpleRules && (LefInfo.ht_table != (HashEntry **)NULL))
+	    {
+		HashSearch hs2;
+		HashEntry *he2;
+		lefLayer *lefl2;
+		int defwidth;
+		bool haslef = FALSE;
+
+		HashStartSearch(&hs2);
+		while ((he2 = HashNext(&LefInfo, &hs2)))
+		{
+		    lefl2 = (lefLayer *)HashGetValue(he2);
+		    if ((lefl2 != NULL) && (lefl2->lefClass == CLASS_ROUTE)
+				&& lefl2->info.route.fromLef)
+			haslef = TRUE;
+		}
+
+		HashStartSearch(&hs2);
+		while ((he2 = HashNext(&LefInfo, &hs2)))
+		{
+		    lefl2 = (lefLayer *)HashGetValue(he2);
+		    if ((lefl2 != NULL) && (lefl2->lefClass == CLASS_ROUTE))
+		    {
+			/* Avoid duplicate entries per route layer */
+			if (lefl2->refCnt < 0) continue;
+			lefl2->refCnt = -lefl2->refCnt;
+
+			/* Ignore obstruction layers */
+			if (lefl2->type == -1) continue;
+
+			if (haslef && !lefl2->info.route.fromLef) continue;
+
+			/* Only output rules here for routing layers that
+			 * are not represented in the non-default ruleset.
+			 */
+			for (rule = nrules->rule; rule; rule = rule->next)
+			    if (lefl2->type == rule->lefInfo->type)
+				break;
+			if (rule != NULL) continue;
+
+			defwidth = LefGetRouteWidth(lefl2);
+			fprintf(f, "\n     + LAYER %s WIDTH %.10g",
+				lefl2->canonName, (float)defwidth * scale);
+		    }
+		}
+
+		/* Put the reference counts back to the way they were */
+		HashStartSearch(&hs2);
+		while ((he2 = HashNext(&LefInfo, &hs2)))
+		{
+		    lefl2 = (lefLayer *)HashGetValue(he2);
+		    if ((lefl2 != NULL) && (lefl2->refCnt < 0))
+			lefl2->refCnt = -lefl2->refCnt;
+		}
 	    }
 	    fprintf(f, " ;\n");
 	}
@@ -3221,6 +3471,6 @@ DefWriteCell(
 
     freeMagic((char *)lefMagicToLefLayer);
     HashKill(&defViaTable);
-    lefRemoveGeneratedVias();
+    defFreeVias(&defViaNames);
 }
 

@@ -196,7 +196,7 @@ DefAddRoutes(
 		if (w != 0)
 		    paintWidth = (int)roundf(w / oscale);
 		else
-		    paintWidth = (lefl) ? lefl->info.route.width :
+		    paintWidth = (lefl) ? LefGetRouteWidth(lefl) :
 				DEFAULT_WIDTH * DBLambda[1] / DBLambda[0];
 		paintExtend = 0;	/* SPECIALNETS always have 0 wire extension */
 		saveWidth = paintWidth;
@@ -213,7 +213,7 @@ DefAddRoutes(
 		    rule = NULL;
 
 		paintWidth = (rule) ? rule->width :
-				(lefl) ? lefl->info.route.width :
+				(lefl) ? LefGetRouteWidth(lefl) :
 				DEFAULT_WIDTH * DBLambda[1] / DBLambda[0];
 		paintExtend = (rule) ? rule->width : paintWidth;
 	    }
@@ -364,7 +364,7 @@ DefAddRoutes(
 	else if (!strcmp(token, "TAPER"))
 	{
 	    /* Return to the default width for this layer */
-	    paintWidth = (lefl) ? lefl->info.route.width :
+	    paintWidth = (lefl) ? LefGetRouteWidth(lefl) :
 				DEFAULT_WIDTH * DBLambda[1] / DBLambda[0];
 	    paintExtend = (special) ? 0 : paintWidth;
 	}
@@ -388,7 +388,7 @@ DefAddRoutes(
 	    }
 	    else if (!strcmp(token, "DEFAULT"))
 	    {
-	    	paintWidth = (lefl) ? lefl->info.route.width :
+	    	paintWidth = (lefl) ? LefGetRouteWidth(lefl) :
 				DEFAULT_WIDTH * DBLambda[1] / DBLambda[0];
 		paintExtend = (special) ? 0 : paintWidth;
 	    }
@@ -518,7 +518,7 @@ DefAddRoutes(
 				    paintWidth = saveWidth;
 				else
 				    paintWidth = (rule) ? rule->width :
-					(lefl) ? lefl->info.route.width :
+					(lefl) ? LefGetRouteWidth(lefl) :
 					DEFAULT_WIDTH * DBLambda[1] / DBLambda[0];
 
 				paintExtend = (special) ? 0 : paintWidth;
@@ -1976,6 +1976,7 @@ DefReadVias(
 		    lefl = (lefLayer *)mallocMagic(sizeof(lefLayer));
 		    lefl->type = -1;
 		    lefl->obsType = -1;
+		    lefl->refCnt = 1;
 		    lefl->lefClass = CLASS_VIA;
 		    lefl->info.via.area = GeoNullRect;
 		    lefl->info.via.cell = (CellDef *)NULL;

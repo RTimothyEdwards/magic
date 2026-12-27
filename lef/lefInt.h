@@ -49,6 +49,8 @@ typedef struct {
     int  spacing;	/* minimum spacing rule, in lambda */
     int	 pitch;		/* route pitch, in lambda */
     bool hdirection;	/* horizontal direction preferred */
+    bool fromLef;	/* layer was defined in a LEF file, not only in	*/
+			/* the technology file				*/
 } lefRoute;
 
 /* Structure used to maintain default generation information for each	*/
@@ -174,9 +176,10 @@ extern CellDef *DefRead(const char *inName, bool dolabels, bool annotate, bool n
 
 extern void LefWriteAll(CellUse *rootUse, bool writeTopCell, bool lefTech, int lefHide, int lefPinOnly, bool lefTopLayer,
                         bool lefDoMaster, bool recurse);
-extern void DefWriteCell(CellDef *def, char *outName, bool allSpecial, int units, bool analRetentive);
+extern void DefWriteCell(CellDef *def, char *outName, bool allSpecial, int units, bool simpleRules);
 extern void LefWriteCell(CellDef *def, char *outName, bool isRoot, bool lefTech, int lefHide, int lefPinOnly,
                          bool lefTopLayer, bool lefDoMaster);
+extern int LefGetRouteWidth(lefLayer *lefl);
 extern int DRCGetDefaultLayerWidth(TileType ttype);
 extern void LefTechInit(void);
 
@@ -185,7 +188,6 @@ extern void LefTechInit(void);
  */
 extern bool LefFracture;
 
-extern void lefRemoveGeneratedVias(void);
 
 /* Definitions for type passed to LefError() */
 

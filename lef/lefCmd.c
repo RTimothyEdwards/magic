@@ -140,14 +140,11 @@ CmdLef(
 					 * the DEF file should be ignored; only
 					 * mask geometry will be generated.
 					 */
-    bool defAnalRetentive = FALSE;	/* Deal with situations where tools
-					 * have interpreted ambiguities in the
-					 * LEF/DEF spec in the most stupid way
-					 * possible, and then coded the rule
-					 * in such a way that the tool crashes
-					 * because the developers did not
-					 * entertain the idea that a more
-					 * sensible interpretation was possible.
+    bool defSimpleRules = FALSE;	/* If TRUE, then non-default rules in
+					 * DEF format output only have the layers
+					 * that they change.  The DEF specification
+					 * requires all routing layers to be there,
+					 * and other tools may reject the file.
 					 */
 
     static const char * const cmdLefOption[] =
@@ -182,7 +179,8 @@ CmdLef(
 	"    read [filename] -labels	read a DEF file with net labeling\n"
 	"    read [filename] -annotate	read a DEF file for net annotation only\n",
 	"    read [filename] -noblockage	read a DEF file (mask layers only).",
-	"write [cell] [-allspecial]	write DEF for current or indicated cell",
+	"write [cell] [-allspecial]	write DEF for current or indicated cell\n"
+	"    write [cell] -simple	use simple non-default rules",
 	"writeall			(use \"flatten -nosubckt\" + \"def"
 					" write\" instead)",
 	"help                   	print this help information",
@@ -424,8 +422,17 @@ CmdLef(
 		    {
 			if (is_lef)
 			    TxPrintf("The \"-anal\" option is only for def write\n");
+			/* Otherwise ignore it.  The option used to add all
+			 * layers to non-default rules, which is now always
+			 * done unless "-simple" is used.
+			 */
+		    }
+		    else if (!strncmp(cmd->tx_argv[i], "-simple", 7))
+		    {
+			if (is_lef)
+			    TxPrintf("The \"-simple\" option is only for def write\n");
 			else
-			    defAnalRetentive = TRUE;
+			    defSimpleRules = TRUE;
 		    }
 		    else goto wrongNumArgs;
 		    cargs--;
@@ -445,7 +452,7 @@ CmdLef(
 		namep = cmd->tx_argv[2];
 	    if (!is_lef)
 		DefWriteCell(selectedUse->cu_def, namep, allSpecial, units,
-			defAnalRetentive);
+			defSimpleRules);
 	    else
 		LefWriteCell(selectedUse->cu_def, namep, selectedUse->cu_def
 			== EditRootDef, lefTech, lefHide, lefPinOnly,

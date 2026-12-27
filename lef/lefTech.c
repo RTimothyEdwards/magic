@@ -131,51 +131,6 @@ LefTechInit(void)
 
 /*
  *-----------------------------------------------------------------------------
- * lefRemoveGeneratedVias --
- *
- *	Remove the Generated Vias created during a DEF file write
- *	from the LEF layer hash table.  By design, each of these
- *	generated layers gets a refCnt of zero, so they are easy
- *	to find.
- *
- * Results:
- *	None.
- *
- * Side effects:
- *	Memory freed in the hash table.
- *
- *-----------------------------------------------------------------------------
- */
-
-void
-lefRemoveGeneratedVias(void)
-{
-    HashSearch hs;
-    HashEntry *he;
-    lefLayer *lefl;
-
-    if (LefInfo.ht_table != (HashEntry **) NULL)
-    {
-	HashStartSearch(&hs);
-	while ((he = HashNext(&LefInfo, &hs)))
-	{
-	    lefl = (lefLayer *)HashGetValue(he);
-	    if (!lefl) continue;
-	    if (lefl->refCnt == 0)
-	    {
-		if (lefl->lefClass == CLASS_VIA)
-		    if (lefl->info.via.lr != NULL)
-			freeMagic(lefl->info.via.lr);
-
-		freeMagic(lefl);
-		HashSetValue(he, NULL);
-	    }
-	}
-    }
-}
-
-/*
- *-----------------------------------------------------------------------------
  *  LefTechLine --
  *
  *	This procedure is invoked by the technology module once for
@@ -365,6 +320,7 @@ LefTechLine(
 			    newlefl->info.route.spacing = -1; /* To be filled */
 			newlefl->info.route.pitch = 0;
 			newlefl->info.route.hdirection = TRUE;
+			newlefl->info.route.fromLef = FALSE;
 			break;
 		    case LEFTECH_BOUND:
 			newlefl->lefClass = CLASS_BOUND;
@@ -434,15 +390,27 @@ LefTechScale(
 		if (lefl->refCnt > 1) lefl->refCnt = -lefl->refCnt;
 		if (lefl->lefClass == CLASS_VIA)
 		{
-		    DBScalePoint(&lefl->info.via.area.r_ll, scaled, scalen);
-		    DBScalePoint(&lefl->info.via.area.r_ur, scaled, scalen);
+		    /* An area that is not set is (-1 -1 -1 -1) */
+		    if ((lefl->info.via.area.r_xbot != -1) ||
+				(lefl->info.via.area.r_xtop != -1))
+		    {
+			DBScalePoint(&lefl->info.via.area.r_ll, scaled, scalen);
+			DBScalePoint(&lefl->info.via.area.r_ur, scaled, scalen);
+		    }
 		}
 		else if (lefl->lefClass == CLASS_ROUTE)
 		{
-		    lefl->info.route.width *= scaled;
-		    lefl->info.route.width /= scalen;
-		    lefl->info.route.spacing *= scaled;
-		    lefl->info.route.spacing /= scalen;
+		    /* Value -1 means "not set" (see LefGetRouteWidth()) */
+		    if (lefl->info.route.width != -1)
+		    {
+			lefl->info.route.width *= scaled;
+			lefl->info.route.width /= scalen;
+		    }
+		    if (lefl->info.route.spacing != -1)
+		    {
+			lefl->info.route.spacing *= scaled;
+			lefl->info.route.spacing /= scalen;
+		    }
 		    lefl->info.route.pitch *= scaled;
 		    lefl->info.route.pitch /= scalen;
 		}
@@ -466,8 +434,8 @@ LefTechScale(
  *  LefTechSetDefaults --
  *
  *	Change parameters of the LEF section after scaling (see above)
- *	to set default values for each route and contact layer (width and
- *	spacing have been set to -1).  This is because the value is in
+ *	to set default values for each contact layer (the area has been
+ *	set to -1).  This is because the value is in
  *	lambda, and calling the DRC defaults before scaling can produce
  *	a rounded value which is then incorrect when scaled.
  *
@@ -503,14 +471,36 @@ LefTechSetDefaults(void)
 		    lefl->info.via.area.r_ybot = -lefl->info.via.area.r_ytop;
 		}
 	    }
-	    else if (lefl->lefClass == CLASS_ROUTE)
-	    {
-		if (lefl->info.route.width == -1)
-		    lefl->info.route.width = DRCGetDefaultLayerWidth(lefl->type);
-		if (lefl->info.route.spacing == -1)
-		    lefl->info.route.width = DRCGetDefaultLayerSpacing(lefl->type,
-				lefl->type);
-	    }
+	    /* The width and spacing of route layers are not filled in	*/
+	    /* here, because the internal grid may still change, and	*/
+	    /* rounding to the present one would make them wrong.  See	*/
+	    /* LefGetRouteWidth().					*/
 	}
     }
+}
+
+/*
+ *-----------------------------------------------------------------------------
+ *  LefGetRouteWidth --
+ *
+ *	Get the default route width of a layer.  If it was not set by a LEF
+ *	file, then use the minimum width from the DRC rules.
+ *
+ * Results:
+ *	The width in internal units.
+ *
+ * Side Effects:
+ *	None.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+int
+LefGetRouteWidth(
+    lefLayer *lefl)
+{
+    if ((lefl->info.route.width > 0) || (lefl->type < 0) || (DRCCurStyle == NULL))
+	return lefl->info.route.width;
+
+    return DRCGetDefaultLayerWidth(lefl->type);
 }
