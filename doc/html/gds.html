@@ -293,7 +293,9 @@ Read GDSII input or generate GDSII output.
 		 wires and contact pads, instead of the horizontal strips
 		 that magic uses to represent the layout.  Non-Manhattan
 		 geometry, along with the rectangles next to it, is merged
-		 into polygons.  The area covered is the same either way.
+		 into polygons.  A strip that spans the full width of the
+		 cell, such as a power rail, is kept in one piece.  The area
+		 covered is the same either way.
 		 The default is "yes".  With <B>fracture no</B>, all GDS
 		 output is a direct conversion of tiles to rectangle and
 		 triangle boundary records.  This option has no effect if

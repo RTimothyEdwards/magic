@@ -112,14 +112,22 @@ typedef struct {
    bool changed;	/* TRUE if a tile was added to it	*/
 } calmaAngleStruct;
 
+/* Structure used by calmaSpanFunc() */
+
+typedef struct {
+   const Rect *area;	/* Area of the cell, in CIF units	*/
+   calmaOutputStruct *cos; /* Output file and layer information	*/
+} calmaSpanStruct;
+
     /* Forward declarations */
 extern int calmaWriteInitFunc(CellDef *def, ClientData cdata);	/* UNUSED */
 extern int calmaWritePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern int calmaMergePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern int calmaUnmarkedPaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
+extern int calmaSpanFunc(Tile *tile, TileType dinfo, calmaSpanStruct *css);
 extern int calmaAngleFunc(Tile *tile, TileType dinfo, calmaAngleStruct *cas);
 extern int calmaEnclosedFunc(Tile *tile, TileType dinfo, calmaAngleStruct *cas);
-extern void calmaFracturePlane(Plane *plane, calmaOutputStruct *cos);
+extern void calmaFracturePlane(Plane *plane, const Rect *cellArea, calmaOutputStruct *cos);
 extern void calmaMergeAngles(Plane *plane, TileType type, calmaOutputStruct *cos);
 extern int calmaWriteUseFunc(CellUse *use, FILETYPE f);
 extern int calmaPaintLabelFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
@@ -1474,7 +1482,7 @@ calmaOutFunc(
 {
     Label *lab;
     CIFLayer *layer;
-    Rect bigArea;
+    Rect bigArea, cellArea;
     int type;
     int dbunits;
     calmaOutputStruct cos;
@@ -1541,6 +1549,7 @@ calmaOutFunc(
 
     /* Include any fixed bounding box as part of the area to process,	*/
     /* in case the fixed bounding box is larger than the geometry.	*/
+    cellArea = def->cd_bbox;
     proprec = DBPropGet(def, "FIXED_BBOX", &propfound);
     if (propfound)
     {
@@ -1554,8 +1563,15 @@ calmaOutFunc(
 	    bbox.r_xtop = proprec->prop_value.prop_integer[2];
 	    bbox.r_ytop = proprec->prop_value.prop_integer[3];
 	    GeoInclude(&bbox, &bigArea);
+	    cellArea = bbox;
 	}
     }
+
+    /* The cell area is compared to generated layers, so put it in CIF units */
+    cellArea.r_xbot *= CIFCurStyle->cs_scaleFactor;
+    cellArea.r_ybot *= CIFCurStyle->cs_scaleFactor;
+    cellArea.r_xtop *= CIFCurStyle->cs_scaleFactor;
+    cellArea.r_ytop *= CIFCurStyle->cs_scaleFactor;
 
     CIFErrorDef = def;
     CIFGen(def, def, &bigArea, CIFPlanes, &DBAllTypeBits, TRUE, TRUE, FALSE,
@@ -1580,7 +1596,7 @@ calmaOutFunc(
 		    cliprect, &CIFSolidBits, calmaPaintLabelFunc,
 		    (ClientData) &cos);
 	else if (CalmaFracture && !CalmaMergeTiles && (cos.area == NULL))
-	    calmaFracturePlane(CIFPlanes[type], &cos);
+	    calmaFracturePlane(CIFPlanes[type], &cellArea, &cos);
 	else
 	    DBSrPaintArea((Tile *) NULL, CIFPlanes[type],
 		    cliprect, &CIFSolidBits, (CalmaMergeTiles) ?
@@ -3142,6 +3158,11 @@ done_searches:
  *	and rectangular tiles mostly surrounded by either, are merged into
  *	polygons;  everything else is written as rectangles.
  *
+ *	Any strip that spans the full width of the cell is written first, as
+ *	one rectangle.  This is normally a power rail, which should stay in
+ *	one piece, but would otherwise be cut at each shape that is connected
+ *	to it and is wider than the rail.
+ *
  *	Polygons stop at the tiles next to the split tiles, and do not
  *	follow all connected material, so that one angled corner does not
  *	cause a large net to be written as polygons, which would have to be
@@ -3151,8 +3172,9 @@ done_searches:
  *	None.
  *
  * Side effects:
- *	Writes to the disk file.  Changes the tiles of the plane, but not
- *	the geometry that they represent, and changes the tiles' client data.
+ *	Writes to the disk file.  Changes the tiles of the plane and their
+ *	client data.  Strips spanning the cell are erased from the plane, so
+ *	it no longer has the original geometry.
  *
  * ----------------------------------------------------------------------------
  */
@@ -3160,11 +3182,21 @@ done_searches:
 void
 calmaFracturePlane(
     Plane *plane,		/* Plane to be written */
+    const Rect *cellArea,	/* Area of the cell, in CIF units */
     calmaOutputStruct *cos)	/* Output file and layer information */
 {
+    calmaSpanStruct css;
     Rect bbox;
 
+    /* Get the area before calmaSpanFunc() is used, since DBBoundPlane()	*/
+    /* depends on space tiles being maximum horizontal strips.		*/
+
     if (!DBBoundPlane(plane, &bbox)) return;	/* Nothing to write */
+
+    css.area = cellArea;
+    css.cos = cos;
+    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &CIFSolidBits,
+		calmaSpanFunc, (ClientData)&css);
 
     ResFracture(plane, &bbox, TRUE);
 
@@ -3177,6 +3209,40 @@ calmaFracturePlane(
 
     DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &CIFSolidBits,
 		calmaUnmarkedPaintFunc, (ClientData)cos);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaSpanFunc --
+ *
+ *	Filter function called for each solid tile of a plane, before it is
+ *	refractured, to write and remove the tiles that span the full width of
+ *	the cell.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side effects:
+ *	Writes to the disk file.  Changes the type of each tile written to
+ *	space, without merging it with other tiles.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+int
+calmaSpanFunc(
+    Tile *tile,
+    TileType dinfo,		/* Split tile information (unused) */
+    calmaSpanStruct *css)
+{
+    if (!IsSplit(tile) && (LEFT(tile) <= css->area->r_xbot) &&
+		(RIGHT(tile) >= css->area->r_xtop))
+    {
+	calmaWritePaintFunc(tile, (TileType)0, css->cos);
+	TiSetBody(tile, TT_SPACE);
+    }
+    return 0;
 }
 
 /*
