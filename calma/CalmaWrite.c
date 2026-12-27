@@ -98,12 +98,17 @@ typedef struct {
    FILETYPE f;		/* File stream for output		*/
    const Rect *area;	/* Clipping area, in GDS coordinates	*/
    int type;		/* Layer index				*/
+   CalmaPolyFunc polyFunc; /* If non-NULL, calmaMergePaintFunc() passes each
+			 * polygon to this function instead of writing it.
+			 */
+   ClientData polyData;	/* Client data for polyFunc		*/
 } calmaOutputStruct;
 
-/* Structure used by calmaFracturePlane() */
+/* Structure used by CalmaWriteAngles() */
 
 typedef struct {
    Plane *plane;	/* Plane of non-Manhattan geometry	*/
+   TileType type;	/* Type being copied to it		*/
    bool changed;	/* TRUE if a tile was added to it	*/
 } calmaAngleStruct;
 
@@ -112,9 +117,10 @@ extern int calmaWriteInitFunc(CellDef *def, ClientData cdata);	/* UNUSED */
 extern int calmaWritePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern int calmaMergePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern int calmaUnmarkedPaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
-extern int calmaAngleFunc(Tile *tile, TileType dinfo, Plane *anglePlane);
+extern int calmaAngleFunc(Tile *tile, TileType dinfo, calmaAngleStruct *cas);
 extern int calmaEnclosedFunc(Tile *tile, TileType dinfo, calmaAngleStruct *cas);
 extern void calmaFracturePlane(Plane *plane, calmaOutputStruct *cos);
+extern void calmaMergeAngles(Plane *plane, TileType type, calmaOutputStruct *cos);
 extern int calmaWriteUseFunc(CellUse *use, FILETYPE f);
 extern int calmaPaintLabelFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern void calmaOutFunc(CellDef *def, FILETYPE f, const Rect *cliprect);
@@ -1478,6 +1484,8 @@ calmaOutFunc(
     cos.f = f;
     cos.area = (cliprect == &TiPlaneRect) ? NULL : cliprect;
     cos.type = -1;
+    cos.polyFunc = NULL;
+    cos.polyData = (ClientData)NULL;
 
     /* Output structure begin */
     calmaOutRH(28, CALMA_BGNSTR, CALMA_I2, f);
@@ -2638,6 +2646,21 @@ calmaProcessBoundary(
 
     for (bounds = blist; bounds != NULL; bounds = bounds->bt_next)
     {
+	if (cos->polyFunc != NULL)
+	{
+	    Point *points = (Point *)mallocMagic(bounds->bt_points * sizeof(Point));
+
+	    listtop = lbref = bounds->bt_first;
+	    for (chkcount = 0; chkcount < bounds->bt_points; chkcount++)
+	    {
+		points[chkcount] = lbref->lb_start;
+		lbref = lbref->lb_next;
+	    }
+	    (*cos->polyFunc)(points, bounds->bt_points, cos->polyData);
+	    freeMagic(points);
+	    goto freeboundary;
+	}
+
 	/* Boundary */
 	calmaOutRH(4, CALMA_BOUNDARY, CALMA_NODATA, f);
 
@@ -2709,6 +2732,7 @@ calmaProcessBoundary(
 
 	/* Free the LinkedBoundary list */
 
+freeboundary:
 	{
 	    free_magic1_t mm1 = freeMagic1_init();
 	    lbref = listtop;
@@ -2730,6 +2754,54 @@ calmaProcessBoundary(
 	    freeMagic1(&mm1, bounds);
 	freeMagic1_end(&mm1);
     }
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaTilePolygon --
+ *
+ *	Pass a single tile that touches no others to cos->polyFunc.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Whatever cos->polyFunc does.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+calmaTilePolygon(
+    Tile *tile,
+    int split_type,		/* -1 if not split, or direction (0 or 1),
+				 * plus 2 if the right side is the solid one
+				 */
+    calmaOutputStruct *cos)
+{
+    Point corner[4], points[4];
+    int i, n = 0, skip;
+
+    /* Corners counterclockwise from the lower left */
+    corner[0].p_x = corner[3].p_x = LEFT(tile);
+    corner[1].p_x = corner[2].p_x = RIGHT(tile);
+    corner[0].p_y = corner[1].p_y = BOTTOM(tile);
+    corner[2].p_y = corner[3].p_y = TOP(tile);
+
+    /* The corner of a split tile that is not in the solid part */
+    switch (split_type)
+    {
+	case 0x0: skip = 1; break;
+	case 0x1: skip = 2; break;
+	case 0x2: skip = 3; break;
+	case 0x3: skip = 0; break;
+	default: skip = -1; break;
+    }
+
+    for (i = 0; i < 4; i++)
+	if (i != skip) points[n++] = corner[i];
+    (*cos->polyFunc)(points, n, cos->polyData);
 }
 
 /*
@@ -3006,7 +3078,10 @@ right_search:
 done_searches:
 	if (intedges == 0)
 	{
-	    calmaWritePaintFunc(t,
+	    if (cos->polyFunc != NULL)
+		calmaTilePolygon(t, split_type, cos);
+	    else
+		calmaWritePaintFunc(t,
 			(split_type & 2) ? (TileType)TT_SIDE : (TileType)0,
 			cos);
 
@@ -3087,41 +3162,16 @@ calmaFracturePlane(
     Plane *plane,		/* Plane to be written */
     calmaOutputStruct *cos)	/* Output file and layer information */
 {
-    static Plane *anglePlane = (Plane *)NULL;
-    calmaAngleStruct cas;
     Rect bbox;
 
     if (!DBBoundPlane(plane, &bbox)) return;	/* Nothing to write */
 
     ResFracture(plane, &bbox, TRUE);
 
-    /* Copy the non-Manhattan parts to a plane of their own, marking the	*/
-    /* tiles copied, and write them as polygons.			*/
-
-    if (anglePlane == (Plane *)NULL)
-	anglePlane = DBNewPlane((ClientData)TT_SPACE);
+    /* Write the non-Manhattan parts as polygons, marking the tiles */
 
     DBResetTilePlane(plane, GDS_UNPROCESSED);
-    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &CIFSolidBits,
-		calmaAngleFunc, (ClientData)anglePlane);
-
-    if (DBBoundPlane(anglePlane, &bbox))
-    {
-	/* Add the tiles left inside the angled shapes.  Each one added	*/
-	/* may cause another to be mostly surrounded.			*/
-
-	cas.plane = anglePlane;
-	do
-	{
-	    cas.changed = FALSE;
-	    DBSrPaintArea((Tile *)NULL, plane, &bbox, &CIFSolidBits,
-			calmaEnclosedFunc, (ClientData)&cas);
-	} while (cas.changed);
-
-	DBSrPaintArea((Tile *)NULL, anglePlane, &TiPlaneRect, &CIFSolidBits,
-		calmaMergePaintFunc, (ClientData)cos);
-	DBClearPaintPlane(anglePlane);
-    }
+    calmaMergeAngles(plane, CIF_SOLIDTYPE, cos);
 
     /* Write the remaining tiles as rectangles */
 
@@ -3132,16 +3182,123 @@ calmaFracturePlane(
 /*
  * ----------------------------------------------------------------------------
  *
- * calmaCopyAngleTile --
+ * CalmaWriteAngles --
  *
- *	Copy a tile into the plane of non-Manhattan geometry, and mark it as
- *	processed.  A tile that is already marked is ignored.
+ *	Find the split tiles of the given type in a plane, and the
+ *	rectangular tiles of the same type that touch them or are mostly
+ *	surrounded by them, merge them into polygons, and call a function for
+ *	each polygon.  This is for use by other output formats.  Normally the
+ *	plane has been divided by ResFracture() first.
+ *
+ *	The function is called as:
+ *
+ *	    void func(points, npoints, cdata)
+ *		Point *points;		(without repeating the first point)
+ *		int npoints;
+ *		ClientData cdata;
  *
  * Results:
  *	None.
  *
  * Side effects:
- *	Paints into anglePlane.  Sets the tile's client data.
+ *	Sets the client data of the tiles that are part of a polygon to 1.
+ *	The client data of all tiles must be CLIENTDEFAULT to start with,
+ *	except for tiles marked by a previous call for another type.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+CalmaWriteAngles(
+    Plane *plane,
+    TileType type,
+    CalmaPolyFunc func,
+    ClientData cdata)
+{
+    calmaOutputStruct cos;
+
+    cos.f = (FILETYPE)NULL;
+    cos.area = (Rect *)NULL;
+    cos.type = -1;
+    cos.polyFunc = func;
+    cos.polyData = cdata;
+    calmaMergeAngles(plane, type, &cos);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaMergeAngles --
+ *
+ *	Do the work of finding non-Manhattan geometry and writing it as
+ *	polygons, for calmaFracturePlane() and CalmaWriteAngles().
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Marks the tiles of the plane that are part of a polygon.  Writes to
+ *	the disk file, or calls cos->polyFunc.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaMergeAngles(
+    Plane *plane,
+    TileType type,		/* Type of the geometry to be written */
+    calmaOutputStruct *cos)
+{
+    static Plane *anglePlane = (Plane *)NULL;
+    calmaAngleStruct cas;
+    TileTypeBitMask mask;
+    Rect bbox;
+
+    if (anglePlane == (Plane *)NULL)
+	anglePlane = DBNewPlane((ClientData)TT_SPACE);
+
+    /* Copy the non-Manhattan parts to a plane of their own, marking the	*/
+    /* tiles copied.							*/
+
+    TTMaskSetOnlyType(&mask, type);
+    cas.plane = anglePlane;
+    cas.type = type;
+    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &mask,
+		calmaAngleFunc, (ClientData)&cas);
+
+    if (DBBoundPlane(anglePlane, &bbox))
+    {
+	/* Add the tiles left inside the angled shapes.  Each one added	*/
+	/* may cause another to be mostly surrounded.			*/
+
+	do
+	{
+	    cas.changed = FALSE;
+	    DBSrPaintArea((Tile *)NULL, plane, &bbox, &mask,
+			calmaEnclosedFunc, (ClientData)&cas);
+	} while (cas.changed);
+
+	DBSrPaintArea((Tile *)NULL, anglePlane, &TiPlaneRect, &CIFSolidBits,
+		calmaMergePaintFunc, (ClientData)cos);
+	DBClearPaintPlane(anglePlane);
+    }
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaCopyAngleTile --
+ *
+ *	Copy a tile into the plane of non-Manhattan geometry, and mark it as
+ *	processed.  A rectangular tile that is already marked is ignored.  A
+ *	split tile is not, since it may have been marked for the type on its
+ *	other side.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Paints into cas->plane.  Sets the tile's client data.
  *
  * ----------------------------------------------------------------------------
  */
@@ -3150,16 +3307,23 @@ static void
 calmaCopyAngleTile(
     Tile *tile,
     TileType dinfo,		/* Split tile information */
-    Plane *anglePlane)
+    calmaAngleStruct *cas)
 {
+    TileType ptype = CIF_SOLIDTYPE;
     Rect r;
 
-    if (TiGetClientINT(tile) == GDS_PROCESSED) return;
+    if (IsSplit(tile))
+    {
+	/* Set only the side that has the type being copied */
+	if (dinfo & TT_SIDE) ptype <<= 14;
+	ptype |= (dinfo & TT_SIDE) |
+		(TiGetTypeExact(tile) & (TT_DIAGONAL | TT_DIRECTION));
+    }
+    else if (TiGetClientINT(tile) == GDS_PROCESSED) return;
     TiSetClientINT(tile, GDS_PROCESSED);
 
     TiToRect(tile, &r);
-    DBNMPaintPlane(anglePlane, TiGetTypeExact(tile) | dinfo, &r,
-		CIFPaintTable, (PaintUndoInfo *)NULL);
+    DBNMPaintPlane(cas->plane, ptype, &r, CIFPaintTable, (PaintUndoInfo *)NULL);
 }
 
 /*
@@ -3185,37 +3349,37 @@ int
 calmaAngleFunc(
     Tile *tile,
     TileType dinfo,		/* Split tile information */
-    Plane *anglePlane)
+    calmaAngleStruct *cas)
 {
     Tile *tp;
 
     if (!IsSplit(tile)) return 0;
 
-    calmaCopyAngleTile(tile, dinfo, anglePlane);
+    calmaCopyAngleTile(tile, dinfo, cas);
 
     /* Top */
-    if (TiGetTopType(tile) != TT_SPACE)
+    if (TiGetTopType(tile) == cas->type)
 	for (tp = RT(tile); RIGHT(tp) > LEFT(tile); tp = BL(tp))
-	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
-		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+	    if (!IsSplit(tp) && (TiGetType(tp) == cas->type))
+		calmaCopyAngleTile(tp, (TileType)0, cas);
 
     /* Left */
-    if (TiGetLeftType(tile) != TT_SPACE)
+    if (TiGetLeftType(tile) == cas->type)
 	for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
-	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
-		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+	    if (!IsSplit(tp) && (TiGetType(tp) == cas->type))
+		calmaCopyAngleTile(tp, (TileType)0, cas);
 
     /* Bottom */
-    if (TiGetBottomType(tile) != TT_SPACE)
+    if (TiGetBottomType(tile) == cas->type)
 	for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
-	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
-		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+	    if (!IsSplit(tp) && (TiGetType(tp) == cas->type))
+		calmaCopyAngleTile(tp, (TileType)0, cas);
 
     /* Right */
-    if (TiGetRightType(tile) != TT_SPACE)
+    if (TiGetRightType(tile) == cas->type)
 	for (tp = TR(tile); TOP(tp) > BOTTOM(tile); tp = LB(tp))
-	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
-		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+	    if (!IsSplit(tp) && (TiGetType(tp) == cas->type))
+		calmaCopyAngleTile(tp, (TileType)0, cas);
 
     return 0;
 }
@@ -3254,28 +3418,28 @@ calmaEnclosedFunc(
 
     /* Top */
     for (tp = RT(tile); RIGHT(tp) > LEFT(tile); tp = BL(tp))
-	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetBottomType(tp) != TT_SPACE)
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetBottomType(tp) == cas->type)
 	    length += MIN(RIGHT(tile), RIGHT(tp)) - MAX(LEFT(tile), LEFT(tp));
 
     /* Left */
     for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
-	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetRightType(tp) != TT_SPACE)
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetRightType(tp) == cas->type)
 	    length += MIN(TOP(tile), TOP(tp)) - MAX(BOTTOM(tile), BOTTOM(tp));
 
     /* Bottom */
     for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
-	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetTopType(tp) != TT_SPACE)
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetTopType(tp) == cas->type)
 	    length += MIN(RIGHT(tile), RIGHT(tp)) - MAX(LEFT(tile), LEFT(tp));
 
     /* Right */
     for (tp = TR(tile); TOP(tp) > BOTTOM(tile); tp = LB(tp))
-	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetLeftType(tp) != TT_SPACE)
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetLeftType(tp) == cas->type)
 	    length += MIN(TOP(tile), TOP(tp)) - MAX(BOTTOM(tile), BOTTOM(tp));
 
     /* At least half of the perimeter */
     if (length >= (dlong)(RIGHT(tile) - LEFT(tile)) + (TOP(tile) - BOTTOM(tile)))
     {
-	calmaCopyAngleTile(tile, (TileType)0, cas->plane);
+	calmaCopyAngleTile(tile, (TileType)0, cas);
 	cas->changed = TRUE;
     }
     return 0;

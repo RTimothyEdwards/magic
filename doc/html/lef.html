@@ -97,6 +97,18 @@ LEF-format input and output
 		of the equivalent full views, so that switching between abstract
 		and full views does not cause timestamp mismatch handling.  The
 		string <B>default</B> cancels any fixed timestamps.
+	   <DT> <B>fracture</B> [<B>yes</B>|<B>no</B>]
+	   <DD> If set to <B>yes</B>, then the geometry of each layer is
+		divided into rectangles for LEF output by cutting in the
+		direction with the least material, instead of always
+		horizontally, so that (for example) a via pad and the
+		narrower wire connected to it are one rectangle each.  A strip
+		that spans the full width of the cell, such as a power rail,
+		is kept in one piece.  Shapes
+		with angled edges are written as polygons.  If set to
+		<B>no</B>, the output has one shape for each tile in the
+		database.  With no argument, returns the current setting.
+		The default is <B>yes</B>.
 	   <DT> <B>help</B>
 	   <DD> Print help information
 	 </DL>

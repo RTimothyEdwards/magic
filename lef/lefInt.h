@@ -179,6 +179,12 @@ extern void LefWriteCell(CellDef *def, char *outName, bool isRoot, bool lefTech,
                          bool lefTopLayer, bool lefDoMaster);
 extern int DRCGetDefaultLayerWidth(TileType ttype);
 extern void LefTechInit(void);
+
+/* If TRUE, refracture tiles for LEF output, and merge only non-Manhattan
+ * tiles into polygons.
+ */
+extern bool LefFracture;
+
 extern void lefRemoveGeneratedVias(void);
 
 /* Definitions for type passed to LefError() */

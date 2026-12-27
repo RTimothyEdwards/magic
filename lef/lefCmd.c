@@ -72,7 +72,8 @@ linkedNetName *lefIgnoreNets = NULL; /* Nets names to ignore for antenna area */
 #define LEF_WRITEALL		2
 #define LEF_NOCHECK		3
 #define LEF_DATESTAMP		4
-#define LEF_HELP		5
+#define LEF_FRACTURE		5
+#define LEF_HELP		6
 
 void
 CmdLef(
@@ -164,8 +165,15 @@ CmdLef(
 	"    writeall -hide [dist]	hide details in area set back distance dist",
 	"nocheck [netname ...]		ignore antenna area checks on named net(s)",
 	"datestamp [value]		force the timestamp of cells read from LEF",
+	"fracture [yes|no]		refracture tiles in the output",
 	"help                   	print this help information",
 	NULL
+    };
+
+    /* Values up to index 3 are FALSE, the rest are TRUE */
+    static const char * const cmdLefYesNo[] =
+    {
+	"no", "false", "off", "0", "yes", "true", "on", "1", NULL
     };
 
     static const char * const cmdDefOption[] =
@@ -443,6 +451,32 @@ CmdLef(
 			== EditRootDef, lefTech, lefHide, lefPinOnly,
 			lefTopLayer, lefDoMaster);
 	    break;
+	case LEF_FRACTURE:
+	    if (!is_lef)
+	    {
+		TxPrintf("The \"fracture\" option is only for LEF writes.\n");
+		break;
+	    }
+	    if (cmd->tx_argc == 2)
+	    {
+#ifdef MAGIC_WRAPPER
+		Tcl_SetObjResult(magicinterp, Tcl_NewBooleanObj(LefFracture));
+#else
+		if (LefFracture)
+		    TxPrintf("Refracture tiles on output\n");
+		else
+		    TxPrintf("Output tiles as horizontal strips\n");
+#endif
+		return;
+	    }
+	    else if (cmd->tx_argc != 3)
+		goto wrongNumArgs;
+
+	    option = Lookup(cmd->tx_argv[2], cmdLefYesNo);
+	    if (option < 0)
+		goto wrongNumArgs;
+	    LefFracture = (option < 4) ? FALSE : TRUE;
+	    return;
 	case LEF_DATESTAMP:
 	    if (!is_lef)
 	    {

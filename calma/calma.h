@@ -64,7 +64,11 @@ extern bool CalmaAllowAbstract;
 #define CALMA_POLYGON_TEMP	1
 #define CALMA_POLYGON_KEEP	2
 
+/* Type of function called by CalmaWriteAngles() for each polygon */
+typedef void (*CalmaPolyFunc)(Point *points, int npoints, ClientData cdata);
+
 /* Externally-visible procedures: */
+extern void CalmaWriteAngles(Plane *plane, TileType type, CalmaPolyFunc func, ClientData cdata);
 extern bool CalmaWrite(CellDef *rootDef, FILETYPE f);
 extern void CalmaReadFile(FILETYPE file, char *filename);
 extern FILETYPE CalmaOpenVendorGDS(CellDef *def, char *filename, char **retfilename);

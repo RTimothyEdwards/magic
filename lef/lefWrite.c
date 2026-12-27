@@ -44,6 +44,9 @@ static const char rcsid[] __attribute__ ((unused)) = "$Header$";
 #include "cif/cif.h"
 #include "cif/CIFint.h"
 #include "lef/lefInt.h"
+#ifdef CALMA_MODULE
+#include "calma/calma.h"	/* for CalmaWriteAngles() */
+#endif
 
 /* C99 compat */
 #include "textio/textio.h"
@@ -64,6 +67,14 @@ Stack *lefDefStack;
 
 /* Keep the database units around for calculations */
 int LEFdbUnits = 1000;
+
+/* If TRUE, refracture tiles for output, and merge only non-Manhattan tiles
+ * into polygons.
+ */
+bool LefFracture = TRUE;
+
+/* Plane fracturing routine from the resis module (see resis/ResFract.c) */
+extern int ResFracture(Plane *plane, Rect *rect, bool ties);
 
 /*
  * ---------------------------------------------------------------------
@@ -490,6 +501,9 @@ typedef struct
 				 * tile.  LEF_MODE_CONTACT and LEF_MODE_OBS_CONTACT
 				 * are equivalent modes for handling contacts.
 				 */
+    TileType	polyType;	/* Type of polygons being written */
+    Rect	boundary;	/* Cell boundary */
+    Plane	*fracPlane;	/* Plane for refracturing tiles */
 } lefClient;
 
 /*
@@ -802,6 +816,95 @@ lefYankContacts(
 /*
  * ----------------------------------------------------------------------------
  *
+ * lefWriteShapeHeader --
+ *
+ *	Write what is needed ahead of a RECT or POLYGON of the given type:  The
+ *	PORT or OBS line if this is the first shape, and the LAYER line if the
+ *	layer has changed.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the output file.  Updates numWrites and lastType.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+lefWriteShapeHeader(
+    lefClient *lefdata,
+    TileType ttype)
+{
+    FILE *f = lefdata->file;
+    LefMapping *lefMagicToLefLayer = lefdata->lefMagicMap;
+
+    if (lefdata->numWrites == 0)
+    {
+	if (lefdata->lefMode == LEF_MODE_PORT || lefdata->lefMode == LEF_MODE_CONTACT)
+	    fprintf(f, IN1 "PORT\n");
+	else
+	    fprintf(f, IN0 "OBS\n");
+    }
+    lefdata->numWrites++;
+
+    if (ttype != lefdata->lastType)
+	if (lefMagicToLefLayer[ttype].lefName != NULL)
+	{
+	    fprintf(f, IN2 "LAYER %s ;\n",
+				lefMagicToLefLayer[ttype].lefName);
+	    lefdata->lastType = ttype;
+	}
+}
+
+#ifdef CALMA_MODULE
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * lefWritePolygon --
+ *
+ *	Function called by CalmaWriteAngles() for each polygon.  The type of
+ *	the polygon is in lefdata->polyType.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the output file.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+lefWritePolygon(
+    Point *points,
+    int npoints,
+    ClientData cdata)
+{
+    lefClient *lefdata = (lefClient *)cdata;
+    FILE *f = lefdata->file;
+    float scale = lefdata->oscale;
+    char leffmt[2][16];
+    int i;
+
+    lefWriteShapeHeader(lefdata, lefdata->polyType);
+
+    fprintf(f, IN3 "POLYGON");
+    for (i = 0; i < npoints; i++)
+	fprintf(f, " " POINT,
+		lefPrint(leffmt[0], scale * (float)(points[i].p_x
+			- lefdata->origin.p_x)),
+		lefPrint(leffmt[1], scale * (float)(points[i].p_y
+			- lefdata->origin.p_y)));
+    fprintf(f, " ;\n");
+}
+
+#endif	/* CALMA_MODULE */
+
+/*
+ * ----------------------------------------------------------------------------
+ *
  * lefWriteGeometry --
  *
  * Function called from lefWritemacro() that outputs a RECT
@@ -859,22 +962,7 @@ lefWriteGeometry(
 	return 1;
     }
 
-    if (lefdata->numWrites == 0)
-    {
-	if (lefdata->lefMode == LEF_MODE_PORT || lefdata->lefMode == LEF_MODE_CONTACT)
-	    fprintf(f, IN1 "PORT\n");
-	else
-	    fprintf(f, IN0 "OBS\n");
-    }
-    lefdata->numWrites++;
-
-    if (ttype != lefdata->lastType)
-	if (lefMagicToLefLayer[ttype].lefName != NULL)
-	{
-	    fprintf(f, IN2 "LAYER %s ;\n",
-				lefMagicToLefLayer[ttype].lefName);
-	    lefdata->lastType = ttype;
-	}
+    lefWriteShapeHeader(lefdata, ttype);
 
     if (IsSplit(tile))
 	if (otype & TT_SIDE)
@@ -947,6 +1035,125 @@ lefWriteGeometry(
 		lefPrint(leffmt[3], scale * (float)(TOP(tile) - lefdata->origin.p_y)));
 
     return 0;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * lefCopyTile --
+ *
+ *	Copy one tile, or one side of a split tile, into the plane used for
+ *	refracturing.  A tile that spans the full width of the cell is written
+ *	to the output instead.  This is normally a power rail, which should
+ *	stay in one piece, but would otherwise be cut at each shape that is
+ *	connected to it and is wider than the rail.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side effects:
+ *	Paints into lefdata->fracPlane, or writes to the output file.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static int
+lefCopyTile(
+    Tile *tile,
+    TileType dinfo,
+    ClientData cdata)
+{
+    lefClient *lefdata = (lefClient *)cdata;
+    TileType ttype, ptype;
+    Rect area;
+
+    if (!IsSplit(tile) && (LEFT(tile) <= lefdata->boundary.r_xbot) &&
+		(RIGHT(tile) >= lefdata->boundary.r_xtop))
+	return lefWriteGeometry(tile, dinfo, cdata);
+
+    if (IsSplit(tile))
+    {
+	/* Set only the side being copied */
+	ttype = (dinfo & TT_SIDE) ? SplitRightType(tile) : SplitLeftType(tile);
+	ptype = (dinfo & TT_SIDE) |
+		(TiGetTypeExact(tile) & (TT_DIAGONAL | TT_DIRECTION)) |
+		((dinfo & TT_SIDE) ? (ttype << 14) : ttype);
+    }
+    else
+	ptype = ttype = TiGetType(tile);
+
+    TiToRect(tile, &area);
+    DBNMPaintPlane(lefdata->fracPlane, ptype, &area, DBStdWriteTbl(ttype),
+		(PaintUndoInfo *)NULL);
+    return 0;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * lefWritePlane --
+ *
+ *	Write the geometry (other than contacts) of a plane of the yank buffer
+ *	(lefdata->pNum).  If LefFracture is TRUE, then write it in a form
+ *	closer to how the layout would be drawn than magic's maximum
+ *	horizontal strips:  The tiles are refractured, and geometry around
+ *	split tiles is written as polygons (see calmaFracturePlane()).  This
+ *	is done on a copy of the plane, since the yank buffer is used again
+ *	for contacts and for finding ports.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the output file.  All tiles of the yank buffer's plane are
+ *	left unmarked, since a contact painted later may exactly fill one of
+ *	them, and would not be written if the tile were marked.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+lefWritePlane(
+    lefClient *lefdata)
+{
+    static Plane *fracPlane = (Plane *)NULL;
+    Plane *yankPlane = lefdata->lefYank->cd_planes[lefdata->pNum];
+    Plane *plane = yankPlane;
+    Rect bbox;
+
+    if (LefFracture)
+    {
+	if (fracPlane == (Plane *)NULL)
+	    fracPlane = DBNewPlane((ClientData)TT_SPACE);
+
+	lefdata->fracPlane = fracPlane;
+	DBSrPaintArea((Tile *)NULL, yankPlane, &TiPlaneRect, &lefdata->rmask,
+		lefCopyTile, (ClientData)lefdata);
+	plane = fracPlane;
+	if (DBBoundPlane(plane, &bbox))
+	    ResFracture(plane, &bbox, TRUE);
+
+#ifdef CALMA_MODULE
+	{
+	    TileType ttype;
+
+	    for (ttype = TT_TECHDEPBASE; ttype < DBNumUserLayers; ttype++)
+		if (TTMaskHasType(&lefdata->rmask, ttype) &&
+			TTMaskHasType(&DBPlaneTypes[lefdata->pNum], ttype))
+		{
+		    lefdata->polyType = ttype;
+		    CalmaWriteAngles(plane, ttype, lefWritePolygon,
+				(ClientData)lefdata);
+		}
+	}
+#endif
+    }
+
+    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &lefdata->rmask,
+		lefWriteGeometry, (ClientData)lefdata);
+
+    if (LefFracture) DBClearPaintPlane(fracPlane);
+    DBResetTilePlane(yankPlane, CLIENTDEFAULT);
 }
 
 /*
@@ -1359,6 +1566,7 @@ lefWriteMacro(
 	if ((boundary.r_xtop - boundary.r_xbot) < (2 * setback)) setback = -1;
 	if ((boundary.r_ytop - boundary.r_ybot) < (2 * setback)) setback = -1;
     }
+    lc.boundary = boundary;
 
     /* Write position and size information */
     /* Note:  Using "0.0 - X" prevents fprintf from generating "negative    */
@@ -1687,12 +1895,12 @@ lefWriteMacro(
 			&TiPlaneRect, &DBAllButSpaceAndDRCBits,
 			lefYankGeometry, (ClientData) &lc);
 
-		while (DBSrPaintArea((Tile *)NULL, lc.lefYank->cd_planes[pNum],
-	    		&TiPlaneRect, &lc.rmask,
+		if (lc.needHeader && DBSrPaintArea((Tile *)NULL,
+			lc.lefYank->cd_planes[pNum], &TiPlaneRect, &lc.rmask,
 	    		lefWriteGeometry, (ClientData) &lc) == 1)
 		{
-		    /* needHeader was set and there was something to write, */
-		    /* so write the header and then re-run the search.	    */
+		    /* There is something to write, so write the header	    */
+		    /* before running the search again.			    */
 
 		    ispwrrail = LefWritePinHeader(f, lab);
 		    if (ispwrrail == FALSE)
@@ -1706,6 +1914,8 @@ lefWriteMacro(
 		    }
 		    lc.needHeader = FALSE;
 		}
+
+		lefWritePlane(&lc);
 
 		DBSrPaintArea((Tile *)NULL, SelectDef->cd_planes[pNum],
 			&TiPlaneRect, &DBAllButSpaceAndDRCBits,
@@ -1871,7 +2081,7 @@ lefWriteMacro(
 	    if (TTMaskHasType(&lmask, ttype) || TTMaskHasType(&wmask, ttype))
 	    {
 		Rect r;
-		layerBound.r_xbot = layerBound.r_xtop = 0;
+		layerBound = GeoNullRect;
 		for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
 		    if (TTMaskHasType(&DBPlaneTypes[pNum], ttype))
 		    {
@@ -1891,8 +2101,9 @@ lefWriteMacro(
 		/* Clip layerBound to setback boundary */
 		GEO_EXPAND(&boundary, -setback, &r);
 		GeoClip(&layerBound, &r);
-		
-		DBPaint(lc.lefYank, &layerBound, ttype);
+
+		if (!GEO_RECTNULL(&layerBound))
+		    DBPaint(lc.lefYank, &layerBound, ttype);
 	    }
 
 	free_magic1_t mm1 = freeMagic1_init();
@@ -1971,9 +2182,7 @@ lefWriteMacro(
     for (pNum = PL_TECHDEPBASE; pNum < DBNumPlanes; pNum++)
     {
 	lc.pNum = pNum;
-	DBSrPaintArea((Tile *)NULL, lc.lefYank->cd_planes[pNum],
-		&TiPlaneRect, &lc.rmask,
-		lefWriteGeometry, (ClientData) &lc);
+	lefWritePlane(&lc);
 
 	/* Additional yank & write for contacts (although ignore contacts for -hide) */
 	if (setback < 0)
