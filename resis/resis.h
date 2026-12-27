@@ -640,7 +640,7 @@ extern void ResDoneWithNode();
 extern void ResEliminateResistor();
 extern bool ResExtractNet();
 extern void ResFixParallel();
-extern int  ResFracture();
+extern int  ResFracture(Plane *plane, Rect *rect, bool ties);
 extern void ResMergeNodes();
 extern void ResNewTermDevice();
 extern bool ResDevSwappable(ExtDevice *devptr);

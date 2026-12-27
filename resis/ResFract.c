@@ -35,6 +35,7 @@ extern Tile *ResSplitX();
 Tile	*resSrTile;
 Tile	*resTopTile;
 Plane	*resFracPlane;
+static bool resFracTies;	/* See ResFracture() */
 
 /* Forward declarations */
 
@@ -51,6 +52,13 @@ extern void ResCheckConcavity();
  *	the same time; this implies that contacts should first be erased
  *	using ResDissolve contacts.
  *
+ *	If "ties" is TRUE, then where the two possible splits at a concave
+ *	corner have the same length, the vertical one is used if it ends at
+ *	another concave corner and the horizontal one does not (see
+ *	resSplitVertical()).  This keeps a vertical wire in one piece where
+ *	wires of the same width branch from it.  If FALSE, a tie always
+ *	leaves the horizontal split.
+ *
  *	We can't use DBSrPaintArea because  the fracturing
  *	routines modify the database.  This is essentially the same routine
  *	except that has to be careful that it doesn't merge away the
@@ -61,15 +69,17 @@ extern void ResCheckConcavity();
  */
 
 int
-ResFracture(plane, rect)
-    Plane *plane;
-    Rect *rect;
+ResFracture(
+    Plane *plane,
+    Rect *rect,
+    bool ties)
 {
     Point start;
     Tile  *tpnew;
     TileType	tt;
 
     resFracPlane = plane;
+    resFracTies = ties;
 
     start.p_x = rect->r_xbot;
     start.p_y = rect->r_ytop - 1;
@@ -147,6 +157,78 @@ enumerate:
 /*
  *-------------------------------------------------------------------------
  *
+ * resEndsConcave -- Check whether a split ending at point (x, y), having
+ *	arrived there in direction (dx, dy), ends at a concave corner of
+ *	the material of type "tt";  that is, whether exactly one of the two
+ *	quadrants beyond the end point has that type.
+ *
+ * Results: TRUE if the split ends at a concave corner, FALSE if not.
+ *
+ * Side Effects: none.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static bool
+resEndsConcave(
+    Tile *tile,		/* Any tile, to start the point search */
+    TileType tt,
+    int x, int y,
+    int dx, int dy)
+{
+    Point pt;
+    int i, count = 0;
+
+    for (i = 0; i < 2; i++)
+    {
+	if (dx == 0)
+	{
+	    pt.p_x = x - i;
+	    pt.p_y = (dy > 0) ? y : y - 1;
+	}
+	else
+	{
+	    pt.p_x = (dx > 0) ? x : x - 1;
+	    pt.p_y = y - i;
+	}
+	GOTOPOINT(tile, &pt);
+	if (!IsSplit(tile) && TiGetType(tile) == tt) count++;
+    }
+    return (count == 1);
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * resSplitVertical -- Decide whether to split the material vertically at
+ *	the concave corner (xpos, ypos).  The horizontal split has length
+ *	"xlen" and runs in direction "dx";  the vertical split has length
+ *	"ylen" and runs in direction "dy".
+ *
+ * Results: TRUE if the vertical split should be made.
+ *
+ * Side Effects: none.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static bool
+resSplitVertical(
+    Tile *tile,
+    TileType tt,
+    int xpos, int ypos,
+    int xlen, int ylen,
+    int dx, int dy)
+{
+    if ((xlen != ylen) || !resFracTies) return (xlen > ylen);
+
+    return resEndsConcave(tile, tt, xpos, ypos + dy * ylen, 0, dy) &&
+		!resEndsConcave(tile, tt, xpos + dx * xlen, ypos, dx, 0);
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * ResCheckConcavity -- Called when two tiles of the same type are found.
  *	These tiles can form concave edges 4 different ways; check for
  *	each such case.  When one is found, call the resWalk routines to
@@ -181,7 +263,7 @@ ResCheckConcavity(bot, top, tt)
 	int ypos = BOTTOM(top);
 	xlen = xpos - resWalkleft(top, tt, xpos, ypos, NULL);
 	ylen = resWalkup(top, tt, xpos, ypos, NULL) - ypos;
-	if (xlen > ylen)
+	if (resSplitVertical(top, tt, xpos, ypos, xlen, ylen, -1, 1))
 	{
 	    (void) resWalkup(top, tt, xpos, ypos, ResSplitX);
 	}
@@ -203,7 +285,7 @@ ResCheckConcavity(bot, top, tt)
 	    int	ypos = BOTTOM(top);
 	    xlen = xpos - resWalkleft(top, tt, xpos, ypos, NULL);
 	    ylen = ypos - resWalkdown(bot, tt, xpos, ypos, NULL);
-	    if (xlen > ylen)
+	    if (resSplitVertical(top, tt, xpos, ypos, xlen, ylen, -1, -1))
 	    {
 		(void) resWalkdown(bot, tt, xpos, ypos, ResSplitX);
 	    }
@@ -226,7 +308,7 @@ ResCheckConcavity(bot, top, tt)
 	    int	ypos = BOTTOM(top);
 	    xlen = resWalkright(top, tt, xpos, ypos, NULL) - xpos;
 	    ylen = resWalkup(top, tt, xpos, ypos, NULL) - ypos;
-	    if (xlen > ylen)
+	    if (resSplitVertical(top, tt, xpos, ypos, xlen, ylen, 1, 1))
 	    {
 		(void) resWalkup(top, tt, xpos, ypos, ResSplitX);
 	    }
@@ -246,7 +328,7 @@ ResCheckConcavity(bot, top, tt)
 	int	ypos = BOTTOM(top);
 	xlen = resWalkright(top, tt, xpos, ypos, NULL) - xpos;
 	ylen = ypos - resWalkdown(bot, tt, xpos, ypos, NULL);
-	if (xlen > ylen)
+	if (resSplitVertical(top, tt, xpos, ypos, xlen, ylen, 1, -1))
 	{
 	    (void) resWalkdown(bot, tt, xpos, ypos, ResSplitX);
 	}

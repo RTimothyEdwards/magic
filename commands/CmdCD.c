@@ -201,6 +201,7 @@ cmdCalmaGlobList(
 #define CALMA_UNIQUE	28
 #define CALMA_STRIPGLOB	29
 #define CALMA_PROPERTIES 30
+#define CALMA_FRACTURE	31
 
 #define CALMA_WARN_HELP CIF_WARN_END	/* undefined by CIF module */
 
@@ -264,6 +265,7 @@ CmdCalma(
 	"unique [yes|no]	rename any cells with names duplicated in the GDS",
 	"stripglob [<name>|none]	remove cell definitions by name with glob patterning",
 	"properties [yes|no]	write cell properties and instance names to GDS",
+	"fracture [yes|no]	refracture tiles in the output",
 	NULL
     };
 
@@ -709,6 +711,28 @@ CmdCalma(
 	    if (option < 0)
 		goto wrongNumArgs;
 	    CalmaMergeTiles = (option < 4) ? FALSE : TRUE;
+	    return;
+
+	case CALMA_FRACTURE:
+	    if (cmd->tx_argc == 2)
+	    {
+#ifdef MAGIC_WRAPPER
+		Tcl_SetObjResult(magicinterp, Tcl_NewBooleanObj(CalmaFracture));
+#else
+		if (CalmaFracture)
+		    TxPrintf("Refracture tiles on output\n");
+		else
+		    TxPrintf("Output tiles as horizontal strips\n");
+#endif
+		return;
+	    }
+	    else if (cmd->tx_argc != 3)
+		goto wrongNumArgs;
+
+	    option = Lookup(cmd->tx_argv[2], cmdCalmaYesNo);
+	    if (option < 0)
+		goto wrongNumArgs;
+	    CalmaFracture = (option < 4) ? FALSE : TRUE;
 	    return;
 
 	case CALMA_POLYS:

@@ -84,6 +84,9 @@ bool CalmaAllowUndefined = FALSE; /* If TRUE, allow calls to undefined cells */
 bool CalmaAllowAbstract = FALSE;  /* If TRUE, allow abstract views to be written */
 
 bool CalmaMergeTiles = FALSE;	 /* If TRUE, merge tiles into polygons in output. */
+bool CalmaFracture = TRUE;	 /* If TRUE, refracture tiles for output, and merge
+				  * only non-Manhattan tiles into polygons.
+				  */
 
 #ifdef HAVE_ZLIB
 int  CalmaCompression = 0;	/* Output file compression level (0 = uncompressed) */
@@ -97,10 +100,21 @@ typedef struct {
    int type;		/* Layer index				*/
 } calmaOutputStruct;
 
+/* Structure used by calmaFracturePlane() */
+
+typedef struct {
+   Plane *plane;	/* Plane of non-Manhattan geometry	*/
+   bool changed;	/* TRUE if a tile was added to it	*/
+} calmaAngleStruct;
+
     /* Forward declarations */
 extern int calmaWriteInitFunc(CellDef *def, ClientData cdata);	/* UNUSED */
 extern int calmaWritePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern int calmaMergePaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
+extern int calmaUnmarkedPaintFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
+extern int calmaAngleFunc(Tile *tile, TileType dinfo, Plane *anglePlane);
+extern int calmaEnclosedFunc(Tile *tile, TileType dinfo, calmaAngleStruct *cas);
+extern void calmaFracturePlane(Plane *plane, calmaOutputStruct *cos);
 extern int calmaWriteUseFunc(CellUse *use, FILETYPE f);
 extern int calmaPaintLabelFunc(Tile *tile, TileType dinfo, calmaOutputStruct *cos);
 extern void calmaOutFunc(CellDef *def, FILETYPE f, const Rect *cliprect);
@@ -113,7 +127,11 @@ extern void calmaOut8(const char *str, FILETYPE f);
 extern void calmaOutR8(double d, FILETYPE f);
 extern void calmaProcessBoundary(BoundaryTop *blist, calmaOutputStruct *cos);
 extern void calmaRemoveColinear(BoundaryTop *blist);
+extern void calmaCompactBoundary(BoundaryTop *bounds);
 extern void calmaRemoveDegenerate(BoundaryTop *blist);
+
+/* Plane fracturing routine from the resis module (see resis/ResFract.c) */
+extern int ResFracture(Plane *plane, Rect *rect, bool ties);
 
 /*--------------------------------------------------------------*/
 /* Structures used by the tile merging algorithm 		*/
@@ -1553,6 +1571,8 @@ calmaOutFunc(
 	    DBSrPaintArea((Tile *) NULL, CIFPlanes[type],
 		    cliprect, &CIFSolidBits, calmaPaintLabelFunc,
 		    (ClientData) &cos);
+	else if (CalmaFracture && !CalmaMergeTiles && (cos.area == NULL))
+	    calmaFracturePlane(CIFPlanes[type], &cos);
 	else
 	    DBSrPaintArea((Tile *) NULL, CIFPlanes[type],
 		    cliprect, &CIFSolidBits, (CalmaMergeTiles) ?
@@ -2345,6 +2365,9 @@ calmaRemoveColinear(
 	    stopseg = bounds->bt_first;
 	    curseg = lastseg->lb_next;
 
+	    /* Never reduce a boundary to less than two points */
+	    if (curseg->lb_next == lastseg) break;
+
 	    if (((lastseg->lb_start.p_x == curseg->lb_start.p_x) &&
 		(lastseg->lb_start.p_x == curseg->lb_next->lb_start.p_x)) ||
 		((lastseg->lb_start.p_y == curseg->lb_start.p_y) &&
@@ -2357,6 +2380,7 @@ calmaRemoveColinear(
 
 		freeMagic(curseg);
 		bounds->bt_points--;
+		stopseg = NULL;		/* Check lastseg again */
 	    }
 	    else if ((lastseg->lb_start.p_x != curseg->lb_start.p_x) &&
 		(lastseg->lb_start.p_y != curseg->lb_start.p_y) &&
@@ -2395,6 +2419,7 @@ calmaRemoveColinear(
 		    if (curseg == bounds->bt_first) bounds->bt_first = lastseg;
 		    freeMagic(curseg);
 		    bounds->bt_points--;
+		    stopseg = NULL;	/* Check lastseg again */
 		}
 		else
 		    lastseg = lastseg->lb_next;
@@ -2403,6 +2428,89 @@ calmaRemoveColinear(
 		lastseg = lastseg->lb_next;
 	}
     }
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ * calmaCompactBoundary ---
+ *
+ *	Remove the unneeded points of a boundary that is still being built,
+ *	so that they don't count toward the limit on the number of points:
+ *
+ *	1) The point between two external segments that are colinear.
+ *	2) Two internal segments in a row that run from one point to another
+ *	   and back.  These are the two sides of an edge between tiles that
+ *	   are both in the boundary already.
+ *
+ *	All other internal segments are kept, unlike calmaRemoveColinear()
+ *	and calmaRemoveDegenerate(), since they must be matched against the
+ *	tiles still to be merged.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Changes the boundary and its number of points.  Memory deallocation.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaCompactBoundary(
+    BoundaryTop *bounds)
+{
+    LinkedBoundary *lastseg, *curseg, *nextseg;
+    dlong delx1, dely1, delx2, dely2;
+    int i, count;
+    bool changed;
+
+    do
+    {
+	changed = FALSE;
+	count = bounds->bt_points;
+	lastseg = bounds->bt_first;
+	for (i = 0; (i < count) && (bounds->bt_points > 4); i++)
+	{
+	    curseg = lastseg->lb_next;
+	    nextseg = curseg->lb_next;
+
+	    if ((lastseg->lb_type == LB_INTERNAL) && (curseg->lb_type == LB_INTERNAL)
+			&& GEO_SAMEPOINT(lastseg->lb_start, nextseg->lb_start))
+	    {
+		lastseg->lb_next = nextseg->lb_next;
+		lastseg->lb_type = nextseg->lb_type;
+
+		/* Make sure the record doesn't point to a free'd segment */
+		if ((curseg == bounds->bt_first) || (nextseg == bounds->bt_first))
+		    bounds->bt_first = lastseg;
+		freeMagic(curseg);
+		freeMagic(nextseg);
+		bounds->bt_points -= 2;
+		changed = TRUE;
+		continue;
+	    }
+
+	    /* Colinear segments must run in the same direction */
+
+	    delx1 = curseg->lb_start.p_x - lastseg->lb_start.p_x;
+	    dely1 = curseg->lb_start.p_y - lastseg->lb_start.p_y;
+	    delx2 = nextseg->lb_start.p_x - curseg->lb_start.p_x;
+	    dely2 = nextseg->lb_start.p_y - curseg->lb_start.p_y;
+
+	    if ((lastseg->lb_type == LB_EXTERNAL) && (curseg->lb_type == LB_EXTERNAL)
+			&& (delx1 * dely2 == dely1 * delx2)
+			&& (delx1 * delx2 + dely1 * dely2 > 0))
+	    {
+		lastseg->lb_next = nextseg;
+		if (curseg == bounds->bt_first) bounds->bt_first = lastseg;
+		freeMagic(curseg);
+		bounds->bt_points--;
+		changed = TRUE;
+	    }
+	    else
+		lastseg = curseg;
+	}
+    } while (changed);
 }
 
 /*
@@ -2455,7 +2563,10 @@ calmaMergeSegments(
 	    /* Avoid overflow on GDS boundary point limit.  Note	*/
 	    /* that a merge will remove 2 points, but GDS requires	*/
 	    /* that we add the 1st point to the end of the list.	*/
+	    /* Points that are not needed are removed first.		*/
 
+	    if (bounds->bt_points + num_points > 201)
+		calmaCompactBoundary(bounds);
 	    if (bounds->bt_points + num_points > 201) continue;
 
 	    compstop = NULL;
@@ -2941,6 +3052,260 @@ done_searches:
     calmaProcessBoundary(bounds, cos);
 
     return 0;	/* Keep the search alive. . . */
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaFracturePlane --
+ *
+ *	Write a plane of generated GDS layer geometry in a form closer to
+ *	how the layout would be drawn than magic's maximum horizontal
+ *	strips.  The plane is refractured by ResFracture(), so that (e.g.)
+ *	a via pad and the narrower wire connected to it are written as one
+ *	rectangle each.  Split tiles, the rectangular tiles that touch them,
+ *	and rectangular tiles mostly surrounded by either, are merged into
+ *	polygons;  everything else is written as rectangles.
+ *
+ *	Polygons stop at the tiles next to the split tiles, and do not
+ *	follow all connected material, so that one angled corner does not
+ *	cause a large net to be written as polygons, which would have to be
+ *	broken up at the limit on the number of points in a GDS boundary.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Writes to the disk file.  Changes the tiles of the plane, but not
+ *	the geometry that they represent, and changes the tiles' client data.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+void
+calmaFracturePlane(
+    Plane *plane,		/* Plane to be written */
+    calmaOutputStruct *cos)	/* Output file and layer information */
+{
+    static Plane *anglePlane = (Plane *)NULL;
+    calmaAngleStruct cas;
+    Rect bbox;
+
+    if (!DBBoundPlane(plane, &bbox)) return;	/* Nothing to write */
+
+    ResFracture(plane, &bbox, TRUE);
+
+    /* Copy the non-Manhattan parts to a plane of their own, marking the	*/
+    /* tiles copied, and write them as polygons.			*/
+
+    if (anglePlane == (Plane *)NULL)
+	anglePlane = DBNewPlane((ClientData)TT_SPACE);
+
+    DBResetTilePlane(plane, GDS_UNPROCESSED);
+    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &CIFSolidBits,
+		calmaAngleFunc, (ClientData)anglePlane);
+
+    if (DBBoundPlane(anglePlane, &bbox))
+    {
+	/* Add the tiles left inside the angled shapes.  Each one added	*/
+	/* may cause another to be mostly surrounded.			*/
+
+	cas.plane = anglePlane;
+	do
+	{
+	    cas.changed = FALSE;
+	    DBSrPaintArea((Tile *)NULL, plane, &bbox, &CIFSolidBits,
+			calmaEnclosedFunc, (ClientData)&cas);
+	} while (cas.changed);
+
+	DBSrPaintArea((Tile *)NULL, anglePlane, &TiPlaneRect, &CIFSolidBits,
+		calmaMergePaintFunc, (ClientData)cos);
+	DBClearPaintPlane(anglePlane);
+    }
+
+    /* Write the remaining tiles as rectangles */
+
+    DBSrPaintArea((Tile *)NULL, plane, &TiPlaneRect, &CIFSolidBits,
+		calmaUnmarkedPaintFunc, (ClientData)cos);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaCopyAngleTile --
+ *
+ *	Copy a tile into the plane of non-Manhattan geometry, and mark it as
+ *	processed.  A tile that is already marked is ignored.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Paints into anglePlane.  Sets the tile's client data.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+static void
+calmaCopyAngleTile(
+    Tile *tile,
+    TileType dinfo,		/* Split tile information */
+    Plane *anglePlane)
+{
+    Rect r;
+
+    if (TiGetClientINT(tile) == GDS_PROCESSED) return;
+    TiSetClientINT(tile, GDS_PROCESSED);
+
+    TiToRect(tile, &r);
+    DBNMPaintPlane(anglePlane, TiGetTypeExact(tile) | dinfo, &r,
+		CIFPaintTable, (PaintUndoInfo *)NULL);
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaAngleFunc --
+ *
+ *	Filter function called for each solid tile of a plane to find the
+ *	split tiles and copy each one, and the rectangular tiles that touch
+ *	its solid side, into the plane of non-Manhattan geometry.  Split
+ *	tiles that touch are found by the search itself.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side effects:
+ *	See calmaCopyAngleTile().
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+int
+calmaAngleFunc(
+    Tile *tile,
+    TileType dinfo,		/* Split tile information */
+    Plane *anglePlane)
+{
+    Tile *tp;
+
+    if (!IsSplit(tile)) return 0;
+
+    calmaCopyAngleTile(tile, dinfo, anglePlane);
+
+    /* Top */
+    if (TiGetTopType(tile) != TT_SPACE)
+	for (tp = RT(tile); RIGHT(tp) > LEFT(tile); tp = BL(tp))
+	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
+		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+
+    /* Left */
+    if (TiGetLeftType(tile) != TT_SPACE)
+	for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
+	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
+		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+
+    /* Bottom */
+    if (TiGetBottomType(tile) != TT_SPACE)
+	for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
+	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
+		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+
+    /* Right */
+    if (TiGetRightType(tile) != TT_SPACE)
+	for (tp = TR(tile); TOP(tp) > BOTTOM(tile); tp = LB(tp))
+	    if (!IsSplit(tp) && (TiGetType(tp) != TT_SPACE))
+		calmaCopyAngleTile(tp, (TileType)0, anglePlane);
+
+    return 0;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaEnclosedFunc --
+ *
+ *	Filter function called for each solid tile of a plane to find
+ *	rectangular tiles that are not marked, but have at least half of
+ *	their perimeter against marked tiles, and copy them into the plane
+ *	of non-Manhattan geometry.  These are the small tiles inside an
+ *	angled wire.  A straight wire that continues from an angled one has
+ *	only its end against a marked tile, and so is not included.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side effects:
+ *	See calmaCopyAngleTile().  Sets cas->changed if a tile is copied.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+int
+calmaEnclosedFunc(
+    Tile *tile,
+    TileType dinfo,		/* Split tile information (unused) */
+    calmaAngleStruct *cas)
+{
+    Tile *tp;
+    dlong length = 0;
+
+    if (IsSplit(tile) || (TiGetClientINT(tile) == GDS_PROCESSED)) return 0;
+
+    /* Top */
+    for (tp = RT(tile); RIGHT(tp) > LEFT(tile); tp = BL(tp))
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetBottomType(tp) != TT_SPACE)
+	    length += MIN(RIGHT(tile), RIGHT(tp)) - MAX(LEFT(tile), LEFT(tp));
+
+    /* Left */
+    for (tp = BL(tile); BOTTOM(tp) < TOP(tile); tp = RT(tp))
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetRightType(tp) != TT_SPACE)
+	    length += MIN(TOP(tile), TOP(tp)) - MAX(BOTTOM(tile), BOTTOM(tp));
+
+    /* Bottom */
+    for (tp = LB(tile); LEFT(tp) < RIGHT(tile); tp = TR(tp))
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetTopType(tp) != TT_SPACE)
+	    length += MIN(RIGHT(tile), RIGHT(tp)) - MAX(LEFT(tile), LEFT(tp));
+
+    /* Right */
+    for (tp = TR(tile); TOP(tp) > BOTTOM(tile); tp = LB(tp))
+	if ((TiGetClientINT(tp) == GDS_PROCESSED) && TiGetLeftType(tp) != TT_SPACE)
+	    length += MIN(TOP(tile), TOP(tp)) - MAX(BOTTOM(tile), BOTTOM(tp));
+
+    /* At least half of the perimeter */
+    if (length >= (dlong)(RIGHT(tile) - LEFT(tile)) + (TOP(tile) - BOTTOM(tile)))
+    {
+	calmaCopyAngleTile(tile, (TileType)0, cas->plane);
+	cas->changed = TRUE;
+    }
+    return 0;
+}
+
+/*
+ * ----------------------------------------------------------------------------
+ *
+ * calmaUnmarkedPaintFunc --
+ *
+ *	Filter function used to write out a single paint tile, unless it
+ *	has already been written as part of a polygon.
+ *
+ * Results:
+ *	Always returns 0 to keep the search going.
+ *
+ * Side effects:
+ *	Writes to the disk file.
+ *
+ * ----------------------------------------------------------------------------
+ */
+
+int
+calmaUnmarkedPaintFunc(
+    Tile *tile,			/* Tile to be written out */
+    TileType dinfo,		/* Split tile information */
+    calmaOutputStruct *cos)	/* File for output and clipping area */
+{
+    if (TiGetClientINT(tile) == GDS_PROCESSED) return 0;
+    return calmaWritePaintFunc(tile, dinfo, cos);
 }
 
 /*

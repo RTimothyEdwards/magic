@@ -1673,7 +1673,7 @@ ResExtractNet(node, resisdata, cellname)
     {
     	Plane	*plane = ResUse->cu_def->cd_planes[pNum];
 	Rect	*rect  = &ResUse->cu_def->cd_bbox;
-	ResFracture(plane, rect);
+	ResFracture(plane, rect, FALSE);
     }
 
     /* Add "resInfo" fields to device tiles. */

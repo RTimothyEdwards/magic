@@ -288,6 +288,16 @@ Read GDSII input or generate GDSII output.
 		 libraries, it is useful to set a date stamp tied to a version
 		 number and apply that date stamp to all files written for the
 		 library.
+	    <DT> <B>fracture</B> [<B>yes</B>|<B>no</B>]
+	    <DD> Divide the output into rectangles that follow the shapes of
+		 wires and contact pads, instead of the horizontal strips
+		 that magic uses to represent the layout.  Non-Manhattan
+		 geometry, along with the rectangles next to it, is merged
+		 into polygons.  The area covered is the same either way.
+		 The default is "yes".  With <B>fracture no</B>, all GDS
+		 output is a direct conversion of tiles to rectangle and
+		 triangle boundary records.  This option has no effect if
+		 <B>merge yes</B> is set.
 	    <DT> <B>labels</B> [<B>yes</B>|<B>no</B>]
 	    <DD> Cause labels to be output when writing GDSII.  Default
 		 is "yes".  Normally there is no reason not to do this.
@@ -306,9 +316,8 @@ Read GDSII input or generate GDSII output.
 		 about acute angles when non-Manhattan geometry is broken
 		 into triangles.  GDS output limits polygon boundaries to
 		 a maximum of 200 points, which limits the efficiency of the
-		 merge method.  The default value if "no"; e.g., all GDS output
-		 is a direct conversion of tiles to rectangle and triangle
-		 boundary records.
+		 merge method.  The default value is "no", in which case the
+		 output depends on the <B>fracture</B> option (see above).
 	    <DT> <B>nodatestamp</B> [<B>yes</B>|<B>no</B>]
 	    <DD> Backwardly compatible alternative to the <B>datestamp</B>
 		 option.  Setting <B>nodatestamp yes</B> is equivalent to

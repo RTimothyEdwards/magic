@@ -36,6 +36,7 @@ extern time_t *CalmaDateStamp;
 extern bool CalmaUnique;
 extern TileTypeBitMask *CalmaMaskHints;
 extern bool CalmaMergeTiles;
+extern bool CalmaFracture;
 extern bool CalmaFlattenArrays;
 extern bool CalmaWriteProperties;
 extern bool CalmaNoDRCCheck;
